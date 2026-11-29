@@ -14,7 +14,7 @@ import sqlite3
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from urllib.request import Request
 from urllib.error import HTTPError, URLError
 import game
@@ -376,10 +376,29 @@ class Handler(BaseHTTPRequestHandler):
                                      f"http://localhost:{self.server.server_port}"):
             raise GameError("不允许跨站访问。", 403)
 
+    def send_audio(self, path):
+        name = unquote(path[len("/audio/"):])
+        folder = (ROOT / "audio").resolve()
+        target = (folder / name).resolve()
+        if target.suffix.lower() != ".mp3" or target.parent != folder or not target.is_file():
+            raise GameError("音频不存在。", 404)
+        data = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/mpeg")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         try:
             self.check_origin()
             path = urlsplit(self.path).path
+            if path.startswith("/audio/"):
+                self.send_audio(path)
+                return
             if path == "/api/session":
                 with connect() as conn:
                     try:

@@ -235,15 +235,32 @@ class PatinaScene {
 window.PatinaScene=PatinaScene;
 
 class TownAudio {
-  constructor(){this.ctx=null;this.enabled=false;this.timer=null;this.volume=0.7;this.track="auto";this.phase="morning";this.cinema=false;this.playing="";}
-  setVolume(v){this.volume=Math.max(0,Math.min(1,Number(v)||0));}
+  constructor(){this.ctx=null;this.enabled=false;this.timer=null;this.volume=0.7;this.track="auto";this.phase="morning";this.cinema=false;this.playing="";this.element=null;this.broken=false;}
+  files(){return {day:"/audio/白日散步.mp3",hearth:"/audio/炉边.mp3",night:"/audio/雪夜.mp3",show:"/audio/木偶戏.mp3",quiet:"/audio/安静.mp3"};}
+  ensureElement(){
+    if(!this.element){
+      this.element=new Audio();this.element.loop=true;this.element.preload="auto";
+      this.element.addEventListener("error",()=>{this.broken=true;this.playing="";if(this.enabled)this.refresh();});
+    }
+    return this.element;
+  }
+  setVolume(v){this.volume=Math.max(0,Math.min(1,Number(v)||0));if(this.element)this.element.volume=this.volume;}
   setTrack(id){this.track=id||"auto";this.playing="";if(this.enabled)this.refresh();}
-  ensure(){if(!this.enabled)return this.toggle();this.ctx?.resume();return this.enabled;}
-  toggle(){this.enabled=!this.enabled;if(this.enabled){this.ctx??=new (window.AudioContext||window.webkitAudioContext)();this.ctx.resume();this.playing="";this.refresh();}else{clearInterval(this.timer);this.playing="";}return this.enabled;}
+  ensure(){if(!this.enabled)return this.toggle();this.ctx?.resume();if(this.element)this.element.play().catch(()=>{});return this.enabled;}
+  toggle(){this.enabled=!this.enabled;if(this.enabled){this.ctx??=new (window.AudioContext||window.webkitAudioContext)();this.ctx.resume();this.playing="";this.refresh();}else{clearInterval(this.timer);if(this.element)this.element.pause();this.playing="";}return this.enabled;}
   tone(freq,at,duration=.13,volume=.028,type="triangle"){const level=volume*(this.volume??1);if(!this.enabled||!this.ctx||level<=0.0005)return;const osc=this.ctx.createOscillator(),gain=this.ctx.createGain();osc.type=type;osc.frequency.setValueAtTime(freq,at);osc.frequency.exponentialRampToValueAtTime(freq*.8,at+duration);gain.gain.setValueAtTime(.001,at);gain.gain.linearRampToValueAtTime(level,at+.015);gain.gain.exponentialRampToValueAtTime(.001,at+duration);osc.connect(gain);gain.connect(this.ctx.destination);osc.start(at);osc.stop(at+duration);}
   speak(name,text,emotion="平静",night=false){if(!this.enabled)return;const params={"诺拉":[470,.12],"芬恩":[150,.17],"萝丝":[330,.075],"汉克":[130,.09],"艾达":[270,.15],"格温":[250,.12],"三个孩子":[540,.07],"旁白":[210,.12]};
     const [base,speed]=params[name]||[250,.12];const count=Math.min(24,Math.ceil(text.length/2));for(let i=0;i<count;i++)this.tone(base*(1+(i%5)*.07)*(emotion==="开心"?1.2:1),this.ctx.currentTime+i*speed,.065+(i%3)*.02,night?.008:.022,i%3?"triangle":"sawtooth");}
   play(id){
+    const url=this.files()[id];
+    if(url&&!this.broken){
+      clearInterval(this.timer);
+      const a=this.ensureElement();
+      if(!a.src.endsWith(url))a.src=url;
+      a.loop=true;a.volume=this.volume;
+      a.play().catch(()=>{});
+      return;
+    }
     const tracks={
       day:{notes:[196,246.94,293.66,261.63,220,196,164.81,220],gap:700,dur:.65,vol:.012,type:"triangle"},
       hearth:{notes:[174.61,196,220,196,174.61,146.83,164.81,196],gap:840,dur:.8,vol:.011,type:"sine"},
