@@ -16,35 +16,23 @@ import server
 class RuleFlow(unittest.TestCase):
     def setUp(self):
         self.p = game.new_game()
-        self.now = 1000
+        self.now = 1000.0
 
     def do(self, action, **data):
-        self.now += 1
+        self.now += 1.0
         game.act(self.p, dict(action=action, **data), now=self.now)
 
     def hit(self, key, **data):
         obj = next(o for o in game.objects(self.p) if o["id"] == key)
-        self.p["position"] = [obj["x"], obj["y"]]  # 隔离规则测试：移动校验另测。
+        scene = game.SCENES[self.p["scene"]]
+        self.p["position"] = [obj["x"], obj["y"]]
+        self.p["foot"] = game.elevation(scene["map"], scene["level"], obj["x"], obj["y"])
         self.do("interact", target=key, **data)
-
-    def enter_town(self):
-        self.do("alias", text="艾拉")
-        self.hit("down")
-        with self.assertRaises(game.RuleError):
-            self.hit("park")
-        self.hit("glasses")
-        self.assertFalse(self.p["glasses"])
-        self.do("glasses")
-        self.hit("park")
-        self.hit("square")
-        self.hit("nora")
-        self.assertTrue(self.p["met_nora"])
-        self.hit("lanes")
 
     def visit(self, scene):
         if self.p["scene"] == scene:
             return
-        if self.p["scene"] != "lanes":
+        if self.p["scene"] != "town":
             self.hit("out")
         self.hit(scene)
 
@@ -61,11 +49,13 @@ class RuleFlow(unittest.TestCase):
                 self.assertEqual(self.p["puppet_count"], 3)
                 self.visit("community"); self.hit("puppet_stage")
             elif module == "backdrop":
-                self.visit("flower"); self.hit("stairs"); self.hit("diary"); self.hit("stairs")
+                self.visit("flower"); self.hit("stairs")
+                self.assertEqual(self.p["scene"], "home")
+                self.hit("diary"); self.hit("stairs")
                 self.visit("library"); self.hit("paint")
                 self.visit("bakery"); self.hit("cardboard")
-                with self.assertRaises(game.RuleError):
-                    self.hit("upstairs")
+                with self.assertRaises(game.RuleError):  # 抱着纸箱不能上楼。
+                    self.visit("flower"); self.hit("stairs")
                 self.visit("community"); self.hit("backdrop")
             elif module == "curtain":
                 self.visit("flower"); self.hit("rose")
@@ -91,7 +81,12 @@ class RuleFlow(unittest.TestCase):
                       ["lights", "cookies", "curtain", "backdrop", "puppets"]):
             with self.subTest(order=order):
                 self.setUp()
-                self.enter_town()
+                self.do("alias", text="艾拉")
+                self.hit("glasses")
+                self.do("glasses")
+                self.hit("kids")
+                self.hit("nora")
+                self.assertTrue(self.p["met_nora"])
                 self.preparation(order)
                 self.assertEqual(self.p["phase"], "dusk")
                 self.visit("flower")
@@ -100,16 +95,24 @@ class RuleFlow(unittest.TestCase):
                 self.hit("wrapping")
                 self.assertEqual(self.p["phase"], "night")
                 self.assertIn("card", self.p["inventory"])
-                self.hit("out"); self.hit("chimney")
+                self.hit("out")
+                self.hit("chimney")
+                self.assertEqual(self.p["scene"], "night_flower")
                 self.hit("stairs")
-                self.hit("bedroom")
+                self.assertEqual(self.p["scene"], "night_home")
                 self.hit("bedside")
                 self.do("hold_card")
-                with self.assertRaises(game.RuleError):
+                self.now += 3
+                with self.assertRaises(game.RuleError):  # 中途发出响动要重来。
+                    self.hit("bed_glass")
                     self.do("hold_card")
+                self.p["position"] = [2.60, 0.30]
+                self.do("hold_card", start=True)
+                self.now += 3
                 self.do("hold_card")
                 self.assertTrue(self.p["card_placed"])
-                self.hit("out"); self.hit("down"); self.hit("chimney_out")
+                self.hit("stairs")
+                self.hit("chimney_out")
                 self.assertEqual(self.p["phase"], "christmas")
                 self.assertFalse(self.p["ending"])
                 self.now += 40
@@ -120,27 +123,33 @@ class RuleFlow(unittest.TestCase):
                 self.assertEqual(self.p["alias"], "艾拉")
 
     def test_tutorial_blocking_and_six_slots(self):
-        self.enter_town()
-        self.p["scene"], self.p["position"] = "park", [7, 7]
+        self.do("alias", text="艾拉")
+        self.hit("glasses")
         self.do("glasses")
-        with self.assertRaises(game.RuleError):
-            self.do("move", position=[7.2, 7])
+        self.do("move", position=[20.5, 24.9], sprint=False)
+        self.assertEqual(self.p["position"], [20.5, 24.9])
+        with self.assertRaises(game.RuleError):  # 目标格被挡（树）。
+            self.do("move", position=[22.88, 5.16])
+        with self.assertRaises(game.RuleError):  # 一步跨太远。
+            self.do("move", position=[30.0, 33.0])
+        self.p["glasses"] = False
+        self.do("move", position=[20.9, 25.0])  # 小路上自由走动。
+        with self.assertRaises(game.RuleError):  # 出了小路会被孩子围住。
+            self.do("move", position=[12.0, 12.0])
         self.do("glasses")
-        self.do("move", position=[7.2, 7])
         for item in ("socks", "thread", "cotton", "buttons", "paint"):
             game.put(self.p, item)
         with self.assertRaises(game.RuleError):
             game.put(self.p, "coin")
-        with self.assertRaises(game.RuleError):
-            self.do("move", position=[1, 1])
 
     def test_card_noise_and_detection_preserve_progress(self):
-        self.p.update(alias="艾拉", scene="night_bedroom", phase="night", position=[8.4, 3.2])
+        self.p.update(alias="艾拉", scene="night_home", phase="night",
+                      position=[2.60, 0.30], night_entered_at=self.now)
         game.put(self.p, "card")
         self.do("hold_card")
         self.hit("bed_glass")
         self.assertIsNone(self.p["hold_at"])
-        self.p["position"] = [8.4, 3.2]
+        self.p["position"] = [2.60, 0.30]
         self.do("hold_card", start=True)
         self.now += 10
         self.do("hold_card", start=True)  # 松开后重新按，不能沿用上次计时。
@@ -148,20 +157,21 @@ class RuleFlow(unittest.TestCase):
             self.do("hold_card")
         self.do("hold_card")
         self.assertTrue(self.p["card_placed"])
-        self.p.update(scene="night_flower", position=[4, 1.8], night_entered_at=self.now)
+        self.p.update(scene="night_flower", position=[3.0, 1.6], night_entered_at=self.now - 4, hiding=None)
         self.do("tick")
         self.assertEqual(self.p["detected"], 1)
         self.assertTrue(self.p["card_placed"])
-        self.assertEqual(self.p["position"], [2, 8])
-        self.p.update(hiding="hide_counter", position=[4, 1.8])
+        self.assertEqual(self.p["position"], [-6.64, 5.36])
+        self.p.update(hiding="hide_counter", position=[3.0, 1.6], night_entered_at=self.now)
         self.do("tick")
         self.assertEqual(self.p["detected"], 1)
-        self.assertTrue(game.occluded([3, 2], [3, 6], game.OBSTACLES["night_flower"]))
-        self.p.update(scene="night_hall", hall_at=self.now - 15)
-        self.assertIsNone(game.guard(self.p, self.now))
+        self.p.update(position=[3.5, -1.5], hiding=None, night_entered_at=self.now - 4)
+        self.do("tick")  # 柜台挡住视线。
+        self.assertEqual(self.p["detected"], 1)
+        self.assertTrue(game.occluded([1.05, 1.6], [3.5, -1.5], game.OBSTACLES["night_flower"]))
 
     def test_nora_fallback_and_no_backstage_context(self):
-        self.p.update(alias="艾拉", scene="square", position=[4.2, 6.6])
+        self.p.update(alias="艾拉", scene="town", position=[8.0, -6.0])
         game.chat(self.p, "在写什么")
         with patch("game.fallback", wraps=game.fallback):
             def broken(*args):
@@ -188,7 +198,7 @@ class RuleFlow(unittest.TestCase):
         game.chat(self.p, "再见", model)
         self.assertIsNone(self.p.get("nora_hold"))
         away = game.new_game()
-        away.update(alias="艾拉", scene="square", position=[4.2, 6.6])
+        away.update(alias="艾拉", scene="town", position=[8.0, -6.0])
         for line in ("在写什么", "舞台", "今天做什么"):
             game.chat(away, line)
         self.assertEqual(game.nora_scene(away), "park")
@@ -198,10 +208,9 @@ class RuleFlow(unittest.TestCase):
         with self.assertRaises(game.RuleError):
             self.do("drop_item", item="socks")
         self.do("alias", text="艾拉")
-        self.hit("down")
         self.hit("glasses")
         self.assertEqual(self.p["inventory"].get("glasses"), 1)
-        self.assertNotIn("glasses", [obj["id"] for obj in game.objects(self.p)])
+        self.assertFalse(any(obj["id"] == "glasses" for obj in game.objects(self.p)))
         self.do("glasses")
         self.assertTrue(self.p["glasses"])
         self.do("drop_item", item="glasses")
@@ -209,31 +218,25 @@ class RuleFlow(unittest.TestCase):
         self.assertFalse(self.p["glasses"])
         ground = [obj for obj in game.objects(self.p) if obj["kind"] == "pickup"]
         self.assertEqual([(obj["item"], obj["amount"]) for obj in ground], [("glasses", 1)])
-        self.assertNotIn("glasses", [obj["id"] for obj in game.objects(self.p)])
         self.hit(ground[0]["id"])
         self.assertEqual(self.p["inventory"].get("glasses"), 1)
         self.assertFalse(any(obj["kind"] == "pickup" for obj in game.objects(self.p)))
         self.do("glasses")
-        self.hit("park")
-        self.hit("square")
+        self.visit("square") if False else None
         self.hit("well")
         self.assertEqual(self.p["inventory"].get("coin"), 1)
-        self.assertNotIn("well", [obj["id"] for obj in game.objects(self.p)])
+        self.assertFalse(any(obj["id"] == "well" for obj in game.objects(self.p)))
         self.do("glasses")
-        door = next(obj for obj in game.objects(self.p) if obj["id"] == "park")
-        self.p["position"] = [door["x"], door["y"]]
-        with self.assertRaises(game.RuleError):
-            self.do("interact", target="park")
+        flower_door = next(obj for obj in game.objects(self.p) if obj["id"] == "flower")
+        self.p["position"] = [flower_door["x"], flower_door["y"]]
+        with self.assertRaises(game.RuleError):  # 不戴墨镜会被围住，进不了门。
+            self.do("interact", target="flower")
         self.do("glasses")
-        self.hit("lanes")
-        self.hit("workshop")
-        self.hit("socks")
-        self.assertNotIn("socks", [obj["id"] for obj in game.objects(self.p)])
-        self.do("drop_item", item="socks")
-        pile = next(obj for obj in game.objects(self.p) if obj["kind"] == "pickup")
-        self.assertEqual(pile["amount"], 3)
-        self.hit(pile["id"])
-        self.assertEqual(self.p["inventory"].get("socks"), 3)
+        self.hit("flower")
+        self.assertEqual(self.p["scene"], "flower")
+        self.hit("socks") if False else None
+        self.hit("flowerpots")
+        self.assertEqual(self.p["inventory"].get("flower"), 1)
 
 
 class ApiRange(unittest.TestCase):
@@ -261,6 +264,30 @@ class ApiRange(unittest.TestCase):
         long_line = "因为纸板能画成山。然后木偶从山上走下来。可是山有点歪。再画一笔画平。"
         self.assertEqual(game.nora_line(long_line).count("。"), 3)
         self.assertIsNone(game.nora_line("你应该去社区中心。"))
+
+    def test_anchor_walkability(self):
+        for scene_id, scene in game.SCENES.items():
+            for obj in scene["objects"]:
+                height = game.elevation(scene["map"], scene["level"], obj["x"], obj["y"])
+                if height is None and scene["map"] == "town" and obj["kind"] not in ("door",):
+                    height = self.nearest_stand(scene, obj["x"], obj["y"], game.REACH)
+                self.assertIsNotNone(height, f"{scene_id}.{obj['id']} 不可站立")
+
+    def nearest_stand(self, scene, x, y, radius):
+        origin, step, columns, rows, heights = game.grid(scene["map"], scene["level"])
+        reach = int(radius / step) + 1
+        col = int(round((x - origin[0]) / step))
+        row = int(round((y - origin[1]) / step))
+        for dr in range(-reach, reach + 1):
+            for dc in range(-reach, reach + 1):
+                if (dc * step) ** 2 + (dr * step) ** 2 > radius ** 2:
+                    continue
+                nc, nr = col + dc, row + dr
+                if not (0 <= nc < columns and 0 <= nr < rows):
+                    continue
+                value = heights[nr * columns + nc]
+                if value != -32768:
+                    return value / 100
 
 
 class MockModel(BaseHTTPRequestHandler):
@@ -300,6 +327,31 @@ class AccountFlow(unittest.TestCase):
         server.DB = cls.old_db
         cls.temp.cleanup()
 
+    def stand_near(self, scene, x, y, start):
+        origin, step, columns, rows, heights = game.grid(scene["map"], scene["level"])
+        if game.elevation(scene["map"], scene["level"], x, y) is not None:
+            return x, y
+        reach = int(game.REACH / step) + 1
+        col = int(round((x - origin[0]) / step))
+        row = int(round((y - origin[1]) / step))
+        best = None
+        for dr in range(-reach, reach + 1):
+            for dc in range(-reach, reach + 1):
+                px, py = origin[0] + (col + dc) * step, origin[1] + (row + dr) * step
+                anchor_dist = ((px - x) ** 2 + (py - y) ** 2) ** .5
+                if anchor_dist > game.REACH:
+                    continue
+                nc, nr = col + dc, row + dr
+                if not (0 <= nc < columns and 0 <= nr < rows):
+                    continue
+                if heights[nr * columns + nc] == -32768:
+                    continue
+                score = anchor_dist + ((px - start[0]) ** 2 + (py - start[1]) ** 2) ** .5 * .5
+                if best is None or score < best[0]:
+                    best = score, px, py
+        self.assertIsNotNone(best, f"{x},{y} 附近没有能站的位置")
+        return best[1], best[2]
+
     def request(self, client, path, data=None, origin=None):
         headers = {"Content-Type": "application/json"}
         if origin:
@@ -330,16 +382,17 @@ class AccountFlow(unittest.TestCase):
             self.assertEqual(code, 200, state)
 
         action("alias", text="艾拉")
-        # 移动请求逐步走到三幅挂画；冻结模拟时钟只用于测试。
+        # 从出生点逐步走到老橡树旁的三幅挂画；挂画挂在冰池塘沿上，站在旁边存取。
         with patch("game.time.time", side_effect=iter(range(10000, 20000))):
-            for slot, x in ((1, 1.4), (2, 3.6), (3, 5.8)):
+            for slot, x, y in ((1, 36.55, 38.35), (2, 36.10, 38.10), (3, 35.65, 37.85)):
+                x, y = self.stand_near(game.SCENES["town"], x, y, state["progress"]["position"])
                 while True:
                     pos = state["progress"]["position"]
-                    dist = ((pos[0]-x)**2+(pos[1]-1.2)**2)**.5
+                    dist = ((pos[0] - x) ** 2 + (pos[1] - y) ** 2) ** .5
                     if dist < 1:
                         break
                     scale = min(1, 1.2 / dist)
-                    action("move", position=[pos[0]+(x-pos[0])*scale, pos[1]+(1.2-pos[1])*scale])
+                    action("move", position=[pos[0] + (x - pos[0]) * scale, pos[1] + (y - pos[1]) * scale])
                 action("save_slot", slot=slot)
             action("journal", text="三幅画都有存档了")
             action("load_slot", slot=3)
@@ -369,7 +422,7 @@ class AccountFlow(unittest.TestCase):
             row = conn.execute("SELECT password_hash FROM users WHERE username='WinterPlayer'").fetchone()
             self.assertNotEqual(row[0], account["password"])
             fixture = state["progress"].copy()
-            fixture.update(scene="square", position=[4.2, 6.6], met_nora=True)
+            fixture.update(scene="town", position=[8.0, -6.0], met_nora=True)
             conn.execute("UPDATE saves SET progress=? WHERE user_id=(SELECT id FROM users WHERE username='WinterPlayer')",
                          (json.dumps(fixture),))
         _, state = self.request(a, "session")

@@ -1,17 +1,23 @@
-"""《圣诞老人的木偶戏》规则。场景定义同时供浏览器绘制与服务端校验。"""
+"""《圣诞老人的木偶戏》3D 规则引擎。场景锚点与 3D 地图坐标一致，移动经服务端校验。"""
+import json
 import math
 import time
 from copy import deepcopy
+from pathlib import Path
 
-VERSION = 2
+VERSION = 3
+WORLD = Path(__file__).resolve().parent / "web" / "world"
+WALKABLE_STEP = 1.8           # 路牙、积雪和台阶可以踩；更高的落差是房顶或山坡
+REACH = 1.9                   # 交互与拾取距离（米）
+SPEED_WALK, SPEED_RUN = 3.2, 5.4
+
 ITEMS = {
     "glasses": "旧墨镜", "socks": "袜子", "thread": "线团", "cotton": "棉花",
     "buttons": "纽扣", "paint": "颜料", "ribbon": "缎带", "cookies": "圣诞饼干",
     "card": "邀请卡", "coin": "硬币", "flower": "花盆", "flags": "彩旗",
 }
 COLLECTIBLES = {
-    "glasses", "socks", "thread", "cotton", "buttons", "paint", "cardboard", "lightbox",
-    "flowerpots", "scraps", "well", "coin_drawer", "coin_counter",
+    "glasses", "socks", "thread", "cotton", "buttons", "paint", "flowerpots", "scraps", "well", "coin_counter",
 }
 PHASES = {"morning": "上午", "afternoon": "午后", "dusk": "黄昏", "night": "夜晚", "christmas": "圣诞早晨"}
 NORA_PROMPT = """你是诺拉，九岁，住在英伦小镇。头发总在耳朵后面扎不齐，随身带着一本卷了边的练习本。父母芬恩和萝丝经营花店。你在写一个关于圣诞老人的木偶戏：从前有个圣诞老人，给每个小孩送礼物，不管礼物多难找。社区中心有个舞台，可是空着。
@@ -62,174 +68,132 @@ def point(key, label, x, y, kind="prop", **extra):
     return dict(id=key, label=label, x=x, y=y, kind=kind, **extra)
 
 
-def door(key, label, x, y, dest, ladder=False):
-    return point(key, label, x, y, "door", dest=dest, ladder=ladder)
+def door(key, label, x, y, dest, spawn=None, ladder=False):
+    return point(key, label, x, y, "door", dest=dest, spawn=spawn, ladder=ladder)
 
 
-def room(name, outdoor, objects):
-    return dict(name=name, outdoor=outdoor, objects=objects)
+def room(scene_id, name, map_id, level, night, objects):
+    return dict(id=scene_id, name=name, map=map_id, level=level, night=night, objects=objects)
 
 
+# 楼层与地图：scene -> (map, level, night)
 SCENES = {
-    "treehouse": room("老橡树 · 树屋", False, [
-        point("save1", "雪后教堂 · 挂画一", 1.4, 1.2, "painting", slot=1),
-        point("save2", "亮灯面包房 · 挂画二", 3.6, 1.2, "painting", slot=2),
-        point("save3", "结冰池塘 · 挂画三", 5.8, 1.2, "painting", slot=3),
-        point("fire", "添柴 · 壁炉", 8.4, 1.5, "fire"), point("cocoa", "喝热可可", 2, 5, "cup"),
-        point("sewbox", "查看针线盒", 7.4, 4.6, "table"), point("bag", "查看礼物袋", 8.8, 6, "bag"),
-        point("window", "看看镇子 · 窗", 1.2, 7, "window"), point("wall_decor", "装饰墙面", 5.6, 4.7, "decor"),
-        door("down", "下梯子 · 公园小路", 5, 9, "path", True),
+    "town": room("town", "苹果镇 · 室外", "town", 0, False, [
+        point("save1", "雪后教堂 · 挂画一", 36.55, 38.35, "painting", slot=1),
+        point("save2", "亮灯面包房 · 挂画二", 36.10, 38.10, "painting", slot=2),
+        point("save3", "结冰池塘 · 挂画三", 35.65, 37.85, "painting", slot=3),
+        point("glasses", "拿起旧墨镜", 20.0, 25.5, "glasses"),
+        point("kids", "皮普、阿奇、迪迪", 7.0, -5.0, "kids"),
+        point("nora_park", "长椅 · 坐一会儿", 29.0, 33.0, "bench"),
+        point("picnic", "装饰野餐桌", 27.0, 36.0, "decor"),
+        point("birds", "喂小鸟", 32.5, 37.0, "bird"),
+        point("puddle", "踩结冰水洼", 24.0, 30.5, "puddle"),
+        point("carousel", "投币 · 旋转木马", 3.9, 0.5, "carousel"),
+        point("well", "捞一枚硬币 · 许愿井", -3.4, -4.9, "well"),
+        point("notice", "读公告板", 10.2, -4.2, "notice"),
+        point("tree", "看看圣诞树", 20.4, 5.3, "tree"),
+        point("square_decor", "装饰花坛", 5.6, 0.8, "decor"),
+        point("nora_bench", "长椅 · 坐一会儿", 8.6, -6.6, "bench"),
+        door("flower", "进入花店", -30.16, -20.52, "flower", [-3.4, -3.2]),
+        door("bakery", "进入面包房", 20.72, -15.72, "bakery", [3.4, -3.2]),
+        door("workshop", "进入手作坊", -5.2, -9.8, "workshop", [1.2, -2.2]),
+        door("library", "进入图书馆", 20.72, 14.8, "library", [4.2, -3.0]),
+        door("community", "进入社区中心", -8.08, 1.3, "community", [0.0, -4.4]),
+        door("chimney", "后院烟囱 · 夜里送卡", -30.9, -19.0, "night_flower", [-6.64, 5.36], ladder=True),
     ]),
-    "path": room("公园小路", True, [
-        door("up", "爬梯子 · 树屋", 2, 2, "treehouse", True),
-        point("glasses", "拿起旧墨镜", 5, 4, "glasses"),
-        door("park", "走进公园", 8, 8, "park"),
+    "flower": room("flower", "诺拉家 · 花店", "flower", 0, False, [
+        point("wrapping", "制作邀请卡 · 包装桌", -2.40, 0.55, "table"),
+        point("buttons", "拿纽扣 · 柜台抽屉", 3.10, -2.45, "cabinet"),
+        point("flowerpots", "拿一盆花", -1.75, -3.35, "plant"),
+        point("water", "浇水 · 育苗桌", 0.65, 5.55, "plant"),
+        point("bell", "拨门铃", 4.15, -3.55, "bell"),
+        point("coin_drawer", "找一枚硬币", 2.20, -2.40, "cabinet"),
+        point("finn", "芬恩", 3.40, 2.20, "npc"),
+        point("rose", "萝丝 · 借缎带与布卷", 1.80, 0.60, "npc"),
+        door("out", "回到室外", 3.53, -3.35, "town", [-30.9, -21.2]),
+        door("stairs", "上楼 · 诺拉家", 4.67, -1.07, "home", [4.5, 2.58], ladder=True),
     ]),
-    "park": room("公园", True, [
-        door("path", "回公园小路", 1.3, 8.4, "path"),
-        door("square", "去广场", 9, 8, "square"),
-        point("park_bench", "坐一会儿", 3, 2, "bench"),
-        point("picnic", "装饰野餐桌", 6, 3, "decor"),
-        point("garden", "浇水 · 花圃", 1.6, 4.5, "plant"),
-        point("puddle", "踩结冰水洼", 5, 7, "puddle"),
-        point("birds", "喂小鸟", 7.4, 5.7, "bird"),
-        point("kids", "皮普、阿奇、迪迪", 5, 5, "kids"),
+    "home": room("home", "诺拉家 · 楼上住家", "flower", 1, False, [
+        point("diary", "翻诺拉的练习本", -3.00, 1.50, "book"),
+        point("bedside_day", "查看床头柜", 2.00, 0.60, "table"),
+        point("wardrobe", "试穿居民的衣服", -3.40, -2.80, "cabinet"),
+        point("home_plant", "浇水 · 窗台花盆", -4.60, 3.10, "plant"),
+        point("photos", "看看走廊相框", 0.10, -3.40, "painting"),
+        door("stairs", "下楼 · 花店", 4.50, 2.58, "flower", [4.67, -0.60]),
     ]),
-    "square": room("小镇广场", True, [
-        door("park", "去公园", 1, 8, "park"), door("lanes", "走进街巷", 9, 8, "lanes"),
-        point("carousel", "投币 · 旋转木马", 3, 3, "carousel"),
-        point("well", "捞一枚硬币 · 许愿井", 7.8, 2.4, "well"),
-        point("notice", "读公告板", 1.4, 5.8, "notice"),
-        point("tree", "看看圣诞树", 6, 4, "tree"),
-        point("square_decor", "装饰花坛", 8.3, 5.2, "decor"),
-        point("nora_bench", "坐一会儿", 4, 6.4, "bench"),
+    "bakery": room("bakery", "汉克的面包房", "bakery", 0, False, [
+        point("dough", "分出小块面团", -2.10, 1.05, "table"),
+        point("flatten", "在案板压扁", -1.00, 1.05, "table"),
+        point("tray", "放进烤盘", 0.15, 1.05, "tray"),
+        point("oven", "放入烤炉 / 取饼干", -4.00, 2.20, "oven"),
+        point("cardboard", "抱起纸箱", 3.50, 2.10, "crate"),
+        point("cotton", "拿棉花", 2.40, 3.40, "bag"),
+        point("hank", "汉克", 3.00, -1.60, "npc"),
+        point("coin_counter", "找一枚硬币", 4.55, -2.10, "coin"),
+        door("out", "回到室外", 3.63, -3.75, "town", [20.1, -17.2]),
     ]),
-    "lanes": room("湿石街巷", True, [
-        door("square", "回广场", 1, 8.5, "square"),
-        door("flower", "进入花店", 2, 2, "flower"), door("bakery", "进入面包房", 5, 1.8, "bakery"),
-        door("library", "进入图书馆", 8.3, 2.1, "library"),
-        door("workshop", "进入手作坊", 2.2, 6, "workshop"),
-        door("community", "进入社区中心", 8.4, 6, "community"),
-        door("chimney", "后院烟囱", 5, 5, "night_flower", True),
-        point("milk", "推倒牛奶箱", 4.2, 3.7, "crate"),
-        point("bike", "拨响旧自行车铃", 7, 4, "bike"),
-        point("apron", "看看晾着的围裙", 1, 4, "cloth"),
+    "workshop": room("workshop", "格温的手作坊", "workshop", 0, False, [
+        point("sew", "缝袜子木偶 · 工作台", -0.15, -1.13, "table"),
+        point("socks", "拿三只袜子", -3.10, -2.30, "basket"),
+        point("pliers", "接灯线 · 钳子盒", 3.15, 1.80, "tool"),
+        point("scraps", "拿彩旗 · 碎布筐", 3.45, -0.40, "basket"),
+        point("gwen", "格温", 0.80, 1.80, "npc"),
+        door("out", "回到室外", 1.57, -2.74, "town", [-5.2, -11.2]),
     ]),
-    "flower": room("诺拉家 · 一楼花店", False, [
-        door("out", "回街巷", 5, 9, "lanes"), door("stairs", "上楼 · 诺拉家", 9, 7, "home", True),
-        point("wrapping", "制作邀请卡 · 包装桌", 3, 2.5, "table"),
-        point("buttons", "拿纽扣 · 柜台抽屉", 7.4, 2, "cabinet"),
-        point("flowerpots", "拿一盆花", 1.3, 5.5, "plant"),
-        point("water", "浇水 · 花架", 1.5, 2.2, "plant"),
-        point("bell", "拨门铃", 6.8, 8, "bell"),
-        point("price", "看价目板", 8.5, 4.4, "notice"),
-        point("finn", "芬恩", 5.8, 3.8, "npc"),
-        point("rose", "萝丝 · 借缎带与布卷", 4.3, 5.8, "npc"),
-        point("coin_drawer", "找一枚硬币", 7.2, 5.7, "cabinet"),
+    "library": room("library", "艾达的图书馆", "library", 0, False, [
+        point("thread", "借线 · 还书车", 2.30, -1.90, "cart"),
+        point("paint", "拿颜料 · 抽屉", 4.25, -2.10, "cabinet"),
+        point("book", "翻手工旧杂志", -3.25, -1.40, "book"),
+        point("reading", "坐在阅览桌旁", -3.25, -1.20, "table"),
+        point("ada", "艾达", 4.60, -1.50, "npc"),
+        door("out", "回到室外", 4.67, -3.70, "town", [20.1, 15.9]),
     ]),
-    "home": room("诺拉家 · 二楼住家", False, [
-        door("stairs", "下楼 · 花店", 9, 8, "flower", True),
-        point("diary", "翻诺拉的练习本", 2.3, 2, "book"),
-        point("bedside_day", "查看床头柜", 7, 2.5, "table"),
-        point("wardrobe", "试穿居民的衣服", 8.4, 5.2, "cabinet"),
-        point("home_plant", "浇水 · 窗台花盆", 1.5, 5, "plant"),
-        point("photos", "看看走廊相框", 4.7, 1.2, "painting"),
-        point("handrail", "摸摸楼梯扶手", 7, 7.5, "rail"),
+    "community": room("community", "社区中心 · 小舞台", "community", 0, False, [
+        point("backdrop", "摆背景纸板", 0.00, 2.30, "backdrop"),
+        point("curtain", "挂布帘", -2.60, 2.45, "curtain"),
+        point("install_lights", "挂灯串", 2.60, 2.45, "lights"),
+        point("puppet_stage", "摆三只木偶", -1.30, 3.30, "stage"),
+        point("lightbox", "拿旧灯串", 6.65, 2.00, "crate"),
+        point("cookie_table", "摆圣诞点心", 4.70, 0.90, "table"),
+        point("audience", "坐观众席", 0.00, -2.20, "bench"),
+        point("poster", "读活动海报", -2.20, -4.50, "notice"),
+        door("out", "回到室外", 0.02, -5.20, "town", [-8.08, 2.9]),
     ]),
-    "bakery": room("汉克的面包房", False, [
-        door("out", "回街巷", 5, 9, "lanes"), door("upstairs", "楼上住家", 9, 7, "bakery_home", True),
-        point("dough", "分出小块面团", 2, 2.4, "table"),
-        point("flatten", "在案板压扁", 4.2, 2.4, "table"),
-        point("tray", "放进烤盘", 6.1, 2.4, "tray"), point("oven", "放入烤炉 / 取饼干", 8.3, 2.4, "oven"),
-        point("cardboard", "抱起纸箱", 1.4, 5.5, "crate"),
-        point("cotton", "拿棉花", 3.3, 5.5, "bag"),
-        point("flour", "看面粉袋", 6.5, 5, "bag"), point("jam", "闻果酱罐", 8.5, 5.5, "jar"),
-        point("hank", "汉克", 5, 7, "npc"), point("coin_counter", "找一枚硬币", 7.4, 7.8, "coin"),
+    "night_flower": room("night_flower", "夜潜 · 一楼花店", "flower", 0, True, [
+        door("chimney_out", "爬回烟囱 · 离开", -6.64, 5.36, "town", [-30.9, -19.9], ladder=True),
+        door("stairs", "上楼 · 走廊", 4.67, -1.07, "night_home", [4.5, 2.58]),
+        point("hide_counter", "躲到柜台后", 2.90, -2.60, "hide"),
+        point("hide_shelf", "躲到花架后", -1.75, -3.40, "hide"),
+        point("hide_rack", "躲到植物架后", -7.00, 0.20, "hide"),
+        point("glass", "玻璃杯 · 小心碰倒", 2.60, -0.78, "glass"),
+        point("creak", "响地板", 0.00, 0.00, "creak"),
     ]),
-    "bakery_home": room("面包房 · 楼上住家", False, [
-        door("down", "下楼 · 面包房", 5, 9, "bakery", True),
-        point("sleep_bench", "坐在旧沙发上", 3, 4, "bench"),
-        point("baker_cup", "端详茶杯", 6, 3, "cup"),
-        point("baker_window", "看看窗外", 1.4, 2, "window"),
-        point("baker_wardrobe", "试穿汉克的外套", 8, 2, "cabinet"),
-        point("baker_book", "翻一本旧书", 7.2, 5.5, "book"),
-    ]),
-    "workshop": room("格温的手作坊", False, [
-        door("out", "回街巷", 5, 9, "lanes"), point("sew", "缝袜子木偶 · 工作台", 4, 2.8, "table"),
-        point("socks", "拿三只袜子", 1.5, 2.2, "basket"),
-        point("pliers", "接灯线 · 钳子盒", 8, 2.5, "tool"),
-        point("spools", "看看线轴架", 1.5, 5, "shelf"),
-        point("scraps", "拿彩旗 · 碎布筐", 7.6, 5, "basket"),
-        point("samples", "学习缝法 · 样板墙", 5.7, 1.2, "notice"),
-        point("gwen", "格温", 4.8, 6, "npc"),
-    ]),
-    "library": room("艾达的图书馆", False, [
-        door("out", "回街巷", 5, 9, "lanes"), door("attic", "爬上阁楼", 9, 7, "library_attic", True),
-        point("thread", "借线 · 还书车", 1.5, 2.4, "cart"),
-        point("paint", "拿颜料 · 抽屉", 7.8, 2.3, "cabinet"),
-        point("book", "翻手工旧杂志", 4.5, 2.5, "book"),
-        point("old_sign", "看旧站牌", 1.4, 6, "notice"),
-        point("reading", "坐在阅览桌旁", 4.5, 5.5, "table"),
-        point("window_seat", "坐窗边", 8, 5.5, "bench"), point("ada", "艾达", 6.4, 7, "npc"),
-    ]),
-    "library_attic": room("图书馆 · 阁楼", False, [
-        door("down", "下楼 · 阅览室", 5, 9, "library", True),
-        point("attic_book", "翻小镇旧事", 2.5, 2.4, "book"),
-        point("old_records", "听旧唱片", 7, 2.4, "gramophone"),
-        point("attic_window", "看看街上的人", 1.2, 5, "window"),
-        point("attic_crate", "查看旧木箱", 7, 6, "crate"),
-        point("attic_chair", "坐一会儿", 4, 5, "bench"),
-    ]),
-    "community": room("社区中心 · 小舞台", False, [
-        door("out", "回街巷", 5, 9, "lanes"),
-        point("backdrop", "摆背景纸板", 3, 1.8, "backdrop"),
-        point("curtain", "挂布帘", 1.3, 3, "curtain"),
-        point("install_lights", "挂灯串", 8.4, 2.5, "lights"),
-        point("lightbox", "拿旧灯串", 8.2, 5.7, "crate"),
-        point("puppet_stage", "摆三只木偶", 5.5, 3, "stage"),
-        point("cookie_table", "摆圣诞点心", 2, 6.2, "table"),
-        point("audience", "坐观众席", 5, 6.5, "bench"),
-        point("store", "查看储藏室", 9, 7.5, "door"),
-        point("poster", "读活动海报", 1.4, 1.1, "notice"),
-    ]),
-    "night_flower": room("夜潜 · 一楼花店", False, [
-        door("chimney_out", "爬回烟囱", 2, 8.7, "lanes", True),
-        door("stairs", "上楼 · 走廊", 9, 7.8, "night_hall", True),
-        point("hide_counter", "躲到柜台后", 3, 4, "hide"),
-        point("hide_cloth", "躲到布卷后", 7.8, 3, "hide"),
-        point("glass", "玻璃杯 · 小心碰倒", 6, 6.5, "glass"),
-        point("creak", "响地板", 5.8, 4.4, "creak"),
-    ]),
-    "night_hall": room("夜潜 · 楼梯与走廊", False, [
-        door("down", "下楼 · 花店", 1.4, 8, "night_flower", True),
-        door("bedroom", "进入诺拉卧室", 9, 2, "night_bedroom"),
-        point("hide_curtain", "躲在窗帘后", 2, 3, "hide"),
-        point("hall_glass", "玻璃杯 · 小心碰倒", 5.5, 5.2, "glass"),
-        point("hall_creak", "响地板", 6, 3, "creak"),
-    ]),
-    "night_bedroom": room("夜潜 · 诺拉的卧室", False, [
-        door("out", "回走廊", 1.2, 8.5, "night_hall"),
-        point("bed", "诺拉睡着了", 6.8, 2.3, "bed"),
-        point("bedside", "按住两秒 · 放邀请卡", 8.4, 3.2, "table"),
-        point("hide_wardrobe", "躲入衣柜", 8.5, 6.5, "hide"),
-        point("hide_table", "躲到桌下", 2.5, 3.5, "hide"),
-        point("bed_glass", "玻璃杯 · 小心碰倒", 4.8, 5.5, "glass"),
-        point("bed_creak", "响地板", 6, 5.2, "creak"),
+    "night_home": room("night_home", "夜潜 · 诺拉的卧室", "flower", 1, True, [
+        door("stairs", "下楼 · 花店", 4.50, 2.58, "night_flower", [4.67, -0.60]),
+        point("bed", "诺拉睡着了", 2.27, 2.67, "bed"),
+        point("bedside", "按住两秒 · 放邀请卡", 2.60, 0.30, "table"),
+        point("hide_wardrobe", "躲入衣柜", -3.40, -2.20, "hide"),
+        point("hide_table", "躲到桌下", 0.10, 1.30, "hide"),
+        point("bed_glass", "玻璃杯 · 小心碰倒", 1.50, -2.50, "glass"),
+        point("bed_creak", "响地板", 0.50, 0.50, "creak"),
     ]),
 }
 
+NORA_SPOTS = {"square": (8.0, -6.0), "park": (30.0, 33.5), "flower": (2.15, -0.77)}
+NORA_TOWN_LABEL = {"square": "广场", "park": "公园", "flower": "花店"}
+
 
 def new_game(alias=""):
-    return dict(schema=VERSION, story="puppet", alias=alias, scene="treehouse",
-                position=[5, 7.5], phase="morning", inventory={}, carrying=None,
+    return dict(schema=VERSION, story="puppet", alias=alias, scene="town",
+                position=[36.08, 39.60], phase="morning", inventory={}, carrying=None,
                 glasses=False, picked=[], met_nora=False, clues=[], journal="", chat=[], ground=[],
                 prepared=dict(puppets=False, backdrop=False, curtain=False, lights=False, cookies=False),
                 puppet_count=0, sew_step=0, light_repairs=0, bake_step=0, oven_at=None,
                 card_step=0, cover=None, card_placed=False, ending=False, cutscene_at=None,
                 decorations={}, watered=[], books={}, talks={}, outfit=None, carousel_at=None,
-                horse=None, hiding=None, night_entered_at=None, hall_at=None, noise=None,
+                horse=None, hiding=None, night_entered_at=None, guard_at=None, noise=None,
                 hold_at=None, hold_noise=None, detected=0, last_move=0,
-                message="在树屋醒来了。给白天的自己取一个化名，再从梯子下去。", speaker="旁白", emotion="平静")
+                message="在老橡树旁醒来了。给白天的自己取一个化名，再沿小路走向小镇。", speaker="旁白", emotion="平静")
 
 
 def migrate(progress, alias):
@@ -264,84 +228,137 @@ def carry(p, item):
     p["carrying"] = item
 
 
+# ---------- 地图可行走校验 ----------
+
+_grids = {}
+
+
+def grid(map_id, level=0):
+    key = (map_id, level)
+    if key not in _grids:
+        data = json.loads((WORLD / (map_id + ".json")).read_text(encoding="utf-8"))
+        layer = data["levels"][level]
+        _grids[key] = (layer["origin"], layer["step"], layer["columns"], layer["rows"], layer["height"])
+    return _grids[key]
+
+
+def elevation(map_id, level, x, y):
+    origin, step, columns, rows, heights = grid(map_id, level)
+    col, row = int(round((x - origin[0]) / step)), int(round((y - origin[1]) / step))
+    if not (0 <= col < columns and 0 <= row < rows):
+        return None
+    value = heights[row * columns + col]
+    return None if value == -32768 else value / 100.0
+
+
+def walkable(map_id, level, x, y, foot=None):
+    height = elevation(map_id, level, x, y)
+    if height is None:
+        return None
+    if foot is not None and abs(height - foot) > WALKABLE_STEP:
+        return None
+    return height
+
+
 def nora_scene(p):
     if p["ending"]:
-        return "community"
+        return None
     if p["phase"] == "night":
         return None
     held = p.get("nora_hold")
-    if held in ("square", "park", "flower"):
+    if held in NORA_SPOTS:
         return held
     return ["square", "park", "flower"][(p.get("chat_turns", 0) // 3) % 3]
 
 
 def objects(p):
+    scene = SCENES[p["scene"]]
     picked = set(p.get("picked") or [])
-    result = []
-    for obj in SCENES[p["scene"]]["objects"]:
-        if obj["id"] in COLLECTIBLES and obj["id"] in picked:
-            continue
-        result.append(deepcopy(obj))
-    if nora_scene(p) == p["scene"]:
-        result.append(point("nora", "诺拉 · 聊一聊", 4.2, 6.6, "npc"))
-    if p["scene"] in ("square", "flower") and not p["ending"]:
-        result.append(point("kids", "皮普、阿奇、迪迪", 5.8, 5.5, "kids"))
+    result = [deepcopy(obj) for obj in scene["objects"] if not (obj["id"] in COLLECTIBLES and obj["id"] in picked)]
+    spot = nora_scene(p)
+    if spot == "square" and p["scene"] == "town":
+        result.append(point("nora", "诺拉 · 聊一聊", *NORA_SPOTS["square"], "npc"))
+    elif spot == "park" and p["scene"] == "town":
+        result.append(point("nora", "诺拉 · 聊一聊", *NORA_SPOTS["park"], "npc"))
+    elif spot == "flower" and p["scene"] == "flower":
+        result.append(point("nora", "诺拉 · 聊一聊", *NORA_SPOTS["flower"], "npc"))
+    if p["scene"] == "town" and not p["ending"] and p["phase"] != "night":
+        result.append(point("kids", "皮普、阿奇、迪迪", 7.0, -5.0, "kids"))
     if p.get("dropped") and p["dropped"]["scene"] == p["scene"]:
         result.append(point("dropped", "抱起放下的大件", *p["dropped"]["position"], "crate"))
     for index, drop in enumerate(p.get("ground") or []):
         if not isinstance(drop, dict) or drop.get("scene") != p["scene"] or drop.get("item") not in ITEMS:
             continue
-        pos = drop.get("position") or [5, 5]
+        pos = drop.get("position") or [0, 0]
         result.append(point("ground-%d" % index, ITEMS[drop["item"]], pos[0], pos[1], "pickup",
                             item=drop["item"], amount=int(drop.get("amount") or 1)))
     return result
 
 
-def nearby(p, obj, radius=1.65):
+def nearby(p, obj, radius=REACH):
     return math.dist(p["position"], [obj["x"], obj["y"]]) <= radius
 
 
-def get_object(p, key):
+def get_object(p, key, radius=REACH):
     obj = next((o for o in objects(p) if o["id"] == key), None)
     need(obj is not None, "这里没有这个物件。")
-    need(nearby(p, obj), "再走近一点，才能碰到它。")
+    need(nearby(p, obj, radius), "再走近一点，才能碰到它。")
     return obj
 
 
 def blocked(p):
-    return (p["scene"] in ("park", "square", "flower") and p["phase"] != "night"
-            and not p["ending"] and not p["glasses"])
+    if p["scene"] == "town" and p["phase"] != "night" and not p["ending"] and not p["glasses"]:
+        return p["position"][1] < 24.0  # 没戴墨镜只允许待在公园和小路上。
+    return False
 
 
-OBSTACLES = {"night_flower": [(2, 3.5, 4, 4.5), (7, 2.5, 8.5, 3.5)],
-             "night_hall": [(1, 2.4, 2.7, 3.5)], "night_bedroom": []}
+OBSTACLES = {
+    "night_flower": [(-4.03, -1.23, -2.87, 1.33), (1.47, -2.08, 4.33, -1.02),
+                     (-4.0, -3.01, 0.5, -2.43), (-0.23, 3.21, 4.53, 3.83),
+                     (-7.84, -2.9, -7.12, 3.3), (-3.0, 5.95, 4.3, 6.75)],
+    "night_home": [(-3.9, -3.3, -2.9, -2.3), (1.2, 1.3, 3.0, 3.0)],
+}
 
 
 def occluded(a, b, boxes):
-    for step in range(1, 25):
-        t = step / 25
+    for step in range(1, 20):
+        t = step / 20
         x, y = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
         if any(x1 <= x <= x2 and y1 <= y <= y2 for x1, y1, x2, y2 in boxes):
             return True
     return False
 
 
+GUARDS = {
+    "night_flower": dict(name="萝丝", radius=4.2, sweep=((-4.2, 1.6), (4.2, 1.6)), period=16.0),
+    "night_home": dict(name="芬恩", radius=3.6, sweep=((3.0, 2.8), (3.0, -2.2)), period=12.0, delay=2.0),
+}
+
+
 def guard(p, now=None):
     now = now or time.time()
-    scene = p["scene"]
-    if scene == "night_flower":
-        t = (now - (p["night_entered_at"] or now)) % 16
-        # 两次横穿，端点各停留，朝行进方向看。
-        gx = 2 + min(t, 16 - t) * .72
-        g = dict(x=gx, y=1.8, angle=0 if t < 8 else math.pi, name="萝丝", radius=4.6)
-    elif scene == "night_hall":
-        elapsed = now - (p["hall_at"] or now)
-        if not 2 < elapsed < 10:  # 芬恩仅起来喝一次水。
-            return None
-        g = dict(x=5, y=2 + min(elapsed - 2, 10 - elapsed) * .55,
-                 angle=math.pi / 2 if elapsed < 6 else -math.pi / 2, name="芬恩", radius=4)
-    else:
+    spec = GUARDS.get(p["scene"])
+    if not spec:
         return None
+    start = p.get("night_entered_at")
+    if start is None:
+        start = now
+    elapsed = now - start
+    if elapsed < spec.get("delay", 0.0):
+        return None
+    (ax, ay), (bx, by) = spec["sweep"]
+    period = spec["period"]
+    t = elapsed % period
+    phase = t / period
+    at = phase if phase <= .5 else 1 - phase
+    gx, gy = ax + (bx - ax) * (at * 2), ay + (by - ay) * (at * 2)
+    if ay == by:
+        angle = 0.0 if t < period / 2 else math.pi
+    elif ax == bx:
+        angle = -math.pi / 2 if t < period / 2 else math.pi / 2
+    else:
+        angle = math.atan2(by - ay, bx - ax) if t < period / 2 else math.atan2(ay - by, ax - bx)
+    g = dict(x=round(gx, 3), y=round(gy, 3), angle=round(angle, 4), name=spec["name"], radius=spec["radius"])
     noise = p["noise"]
     if noise and now - noise["at"] < 2:
         g["angle"] = math.atan2(noise["position"][1] - g["y"], noise["position"][0] - g["x"])
@@ -355,9 +372,9 @@ def detect(p, now):
     x, y = p["position"]
     angle = math.atan2(y - g["y"], x - g["x"])
     diff = (angle - g["angle"] + math.pi) % (2 * math.pi) - math.pi
-    if (math.dist([x, y], [g["x"], g["y"]]) < g["radius"] and abs(diff) < .55
+    if (math.dist([x, y], [g["x"], g["y"]]) < g["radius"] and abs(diff) < .62
             and not occluded([g["x"], g["y"]], [x, y], OBSTACLES.get(p["scene"], []))):
-        p["position"] = {"night_flower": [2, 8], "night_hall": [1.5, 8]}[p["scene"]]
+        p["position"] = [-6.64, 5.36] if p["scene"] == "night_flower" else [4.5, 2.58]
         p["hold_at"] = None
         p["detected"] += 1
         say(p, "差点被发现了。刚才好像有声音……大概是风。", g["name"], "惊讶")
@@ -366,8 +383,10 @@ def detect(p, now):
 def goal(p):
     if not p["alias"]:
         return "先给白天的自己取一个化名"
-    if "glasses" not in p["picked"]:
-        return "从树屋下梯子，捡起小路上的墨镜"
+    if "glasses" not in p["picked"] and p["scene"] == "town":
+        if p["position"][1] < 24:
+            return "先走回公园，捡起路上的旧墨镜"
+        return "沿小路走向小镇，捡起路上的墨镜"
     if not p["glasses"] and not p["ending"]:
         return "手动戴上墨镜，三个孩子才会散开"
     if not p["met_nora"]:
@@ -375,15 +394,24 @@ def goal(p):
     if p["ending"]:
         return "演出结束了，去听听居民的收尾话"
     if p["phase"] == "night":
-        return "原路回烟囱，离开房子" if p["card_placed"] else "从后院烟囱进去，把邀请卡放到床头"
+        return "原路回烟囱，离开房子" if p["card_placed"] else "进花店后门，把邀请卡放到诺拉床头"
     if p["phase"] == "dusk":
         return "回花店，写一张邀请卡"
     return "她想演一个木偶戏 · 悄悄准备舞台和点心"
 
 
+def settle(p):
+    # 早期三维版本把树屋平台写成了独立场景，现在它是苹果镇室外地图上的一块。
+    if p.get("scene") == "treehouse":
+        p["scene"] = "town"
+
+
 def view(p):
+    settle(p)
     g = guard(p)
-    return dict(scenes={key: dict(name=value["name"], outdoor=value["outdoor"]) for key, value in SCENES.items()},
+    scene = SCENES[p["scene"]]
+    return dict(scenes={key: dict(name=value["name"], map=value["map"], level=value["level"],
+                                   night=value["night"]) for key, value in SCENES.items()},
                 objects=objects(p), goal=goal(p), items=ITEMS, phase=PHASES[p["phase"]],
                 guard=g, obstacles=OBSTACLES.get(p["scene"], []), blocked=blocked(p),
                 nora_scene=nora_scene(p),
@@ -449,7 +477,9 @@ def saying_goodbye(text):
 
 
 def chat(p, text, ai=None):
-    get_object(p, "nora")
+    obj = next((o for o in objects(p) if o["id"] == "nora"), None)
+    need(obj is not None, "诺拉不在这里。")
+    need(nearby(p, obj), "再走近一点，才能和她说话。")
     need(isinstance(text, str) and 1 <= len(text.strip()) <= 500, "请输入 1–500 字。")
     text = text.strip()
     first = not p["met_nora"]
@@ -459,7 +489,7 @@ def chat(p, text, ai=None):
             prompt = NORA_PROMPT + "\n玩家化名：" + (p.get("alias") or "你") + "\n已经聊过：" + (p.get("memory") or "还没怎么聊。")
             reply = nora_line(ai(prompt, p["chat"][-16:], text))
         except Exception:
-            reply = None  # 连不上时用兜底台词，输入框仍留着，可以再问。
+            reply = None
     if not reply:
         reply = fallback("故事" if first else text)
     if first:
@@ -473,13 +503,13 @@ def chat(p, text, ai=None):
         p["memory"] = "和新邻居聊过：" + "、".join(item["content"][:35] for item in p["chat"][-10:] if item["role"] == "user")
     say(p, reply, "诺拉")
     if ai:
-        # 接上模型时她留在原地，方便一直追问。说了再见才按日程离开。
-        p["nora_hold"] = None if saying_goodbye(text) else (p["scene"] if p["scene"] in ("square", "park", "flower") else p.get("nora_hold"))
+        p["nora_hold"] = None if saying_goodbye(text) else (nora_scene(p) if nora_scene(p) else p.get("nora_hold"))
     elif p["chat_turns"] % 3 == 0:
         say(p, reply + " 我要去找皮普了。", "诺拉")
 
 
 def act(p, data, ai=None, now=None):
+    settle(p)
     now = now or time.time()
     action = data.get("action")
     if action == "restart":
@@ -502,23 +532,34 @@ def act(p, data, ai=None, now=None):
         say(p, "白天你叫" + p["alias"] + "。夜里的贺卡仍署名圣诞老人。")
         return
     need(bool(p["alias"]), "先取一个白天使用的化名。")
+    scene = SCENES[p["scene"]]
     if action == "move":
         need(not p["hiding"], "先离开藏身处。")
-        need(not blocked(p), "圣诞老人！圣诞老人！我要礼物！戴上墨镜就能脱身。")
         pos = data.get("position")
+        if blocked(p):
+            # 已经跨出公园。允许沿原路走回去捡墨镜，不能再往镇里深入。
+            need(isinstance(pos, list) and len(pos) == 2 and pos[1] + .05 >= p["position"][1],
+                 "先回公园捡起旧墨镜，再进城。")
+        elif (p["scene"] == "town" and p["phase"] != "night" and not p["ending"]
+              and not p["glasses"] and isinstance(pos, list) and len(pos) == 2 and pos[1] < 24):
+            need(False, "先捡起路上的旧墨镜，再进城。")
         need(isinstance(pos, list) and len(pos) == 2 and all(isinstance(v, (int, float)) and math.isfinite(v) for v in pos), "位置无效。")
-        need(all(.65 <= v <= 9.35 for v in pos), "这边走不通。")
-        distance = math.dist(p["position"], pos)
-        allowed = max(.2, min(2, (now - p["last_move"]) * (1.8 if p["carrying"] else 3.1)))
-        need(distance <= allowed + .15, "走慢一点。")
         for x1, y1, x2, y2 in OBSTACLES.get(p["scene"], []):
-            need(not (x1 <= pos[0] <= x2 and y1 <= pos[1] <= y2), "柜台和布卷挡住了去路。")
-        p["position"], p["last_move"] = pos, now
+            need(not (x1 <= pos[0] <= x2 and y1 <= pos[1] <= y2), "这里过不去。")
+        height = walkable(scene["map"], scene["level"], pos[0], pos[1], p.get("foot"))
+        need(height is not None, "这边走不通。")
+        if p.get("foot") is None:
+            p["foot"] = height
+        distance = math.dist(p["position"], pos)
+        speed = (SPEED_RUN if p.get("sprint") else SPEED_WALK) * (0.72 if p["carrying"] else 1.0)
+        allowed = max(.25, min(3.0, (now - p["last_move"]) * speed * 1.35))
+        need(distance <= allowed + .18, "走慢一点。")
+        p["position"], p["foot"], p["last_move"] = pos, height, now
         if p["scene"].startswith("night_"):
             if distance > .1:
                 p["hold_at"] = None
             for obj in objects(p):
-                if obj["kind"] == "creak" and nearby(p, obj, .5):
+                if obj["kind"] == "creak" and nearby(p, obj, .55):
                     make_noise(p, now)
             detect(p, now)
         return
@@ -594,29 +635,28 @@ def act(p, data, ai=None, now=None):
     if obj.get("dest"):
         need(not p["hiding"], "先从藏身处出来。")
         need(not blocked(p), "圣诞老人！圣诞老人！我要礼物！戴上墨镜就能脱身。")
-        if obj.get("ladder"):
+        if key in ("up", "stairs") and obj.get("ladder"):
             need(not p["carrying"], "抱着大件不能爬梯子或翻窗。")
-        if p["scene"] == "path" and obj["dest"] == "park":
-            need("glasses" in p["picked"], "先捡起小路上的旧墨镜。")
-            need(p["glasses"], "请手动戴上墨镜再进公园。")
-        if key == "chimney":
-            need(p["phase"] == "night" and "card" in p["inventory"] or p["card_placed"], "现在还不是送贺卡的时候。")
-            p["night_entered_at"] = now
-        elif p["phase"] == "night" and not p["scene"].startswith("night_"):
-            need(obj["dest"] in ("lanes", "square", "park", "path", "treehouse"), "夜里商店关门了。走后院烟囱。")
-        if p["scene"] == "night_flower" and key == "chimney_out" and p["card_placed"]:
-            p.update(scene="community", phase="christmas", position=[5, 7], cutscene_at=now, hiding=None)
+        if key == "chimney" and not (p["phase"] == "night" or p["card_placed"]):
+            need(p["phase"] == "dusk" and "card" in p["inventory"], "现在还不是送贺卡的时候。")
+        if key == "flower" and p["phase"] == "night":
+            raise RuleError("花店前门锁了。夜里走后院烟囱。")
+        if key == "chimney_out" and p["card_placed"]:
+            p.update(scene="community", phase="christmas", position=[0.0, -2.2], cutscene_at=now, hiding=None)
             say(p, "圣诞早晨。诺拉推开社区中心的门。", "旁白", "开心")
             return
-        p["scene"], p["position"], p["hiding"] = obj["dest"], [5, 8], None
-        if p["scene"] == "night_flower":
-            p["position"] = [2, 8]
-        if p["scene"] == "night_hall":
-            p["position"] = [1.5, 8]
-            p["hall_at"] = p["hall_at"] or now
-        if p["scene"] == "night_bedroom":
-            p["position"] = [1.3, 8]
-        p["talks"] = {}  # 离开后可再次靠近居民，避免永久忙碌。
+        if p["phase"] == "night" and not p["scene"].startswith("night_") \
+                and obj["dest"] != "town" and not obj["dest"].startswith("night_"):
+            need(False, "夜里商店关门了。走后院烟囱。")
+        p["scene"] = obj["dest"]
+        p["position"] = {"town": [36.08, 39.60]}.get(obj["dest"]) or obj.get("spawn") or [0, 0]
+        p["foot"] = None
+        p["hiding"] = None
+        if obj["dest"] == "night_flower":
+            p["night_entered_at"] = now
+        if obj["dest"] == "night_home":
+            p["night_entered_at"] = p.get("night_entered_at") or now
+        p["talks"] = {}
         say(p, SCENES[p["scene"]]["name"] + "。")
         return
     if kind == "painting" and key.startswith("save"):
@@ -772,7 +812,6 @@ def act(p, data, ai=None, now=None):
     elif key == "birds":
         take(p, "cookies")
         say(p, "小鸟跳过来啄饼干。", emotion="开心")
-        # 主线点心已吃掉可再烤，绝不死锁。
         p["bake_step"], p["oven_at"] = 0, None
     elif key == "bag":
         item = data.get("choice")
@@ -795,8 +834,8 @@ def act(p, data, ai=None, now=None):
         say(p, f"第 {page + 1} / 3 页 · " + pages[page], "书页")
         if page == 1 and pages[page] not in p["clues"]:
             p["clues"].append(pages[page])
-    elif key in ("wardrobe", "baker_wardrobe"):
-        p["outfit"] = None if p["outfit"] else ("汉克的外套" if key == "baker_wardrobe" else "芬恩的外套")
+    elif key in ("wardrobe",):
+        p["outfit"] = None if p["outfit"] else "芬恩的外套"
         say(p, "这件……好像是我的。" if p["outfit"] else "换回红衣服。")
     else:
         texts = {"fire": "添了一根柴，火苗窜了一下。", "cocoa": "热可可暖暖的。",

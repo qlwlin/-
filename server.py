@@ -3,6 +3,7 @@ import argparse
 import base64
 import ctypes
 from contextlib import contextmanager
+import gzip
 import hashlib
 import hmac
 import json
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import sqlite3
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -392,12 +394,39 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def send_world(self, model, suffix):
+        directory = ROOT / "web" / "world"
+        target = directory / (f"{model}.glb.gz" if suffix == "glb" else f"{model}.json")
+        if not target.is_file():
+            raise GameError("场景文件尚未导出。", 404)
+        compressed = suffix == "glb"
+        encodings = [item.strip() for item in self.headers.get("Accept-Encoding", "").split(",")]
+        serve_packed = compressed and "gzip" in encodings
+        self.send_response(200)
+        self.send_header("Content-Type", "model/gltf-binary" if compressed else "application/json; charset=utf-8")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-cache")
+        if compressed:
+            self.send_header("Vary", "Accept-Encoding")
+        if serve_packed:
+            self.send_header("Content-Encoding", "gzip")
+        if serve_packed or not compressed:
+            self.send_header("Content-Length", str(target.stat().st_size))
+        self.end_headers()
+        stream = gzip.open(target, "rb") if compressed and not serve_packed else target.open("rb")
+        with stream:
+            shutil.copyfileobj(stream, self.wfile)
+
     def do_GET(self):
         try:
             self.check_origin()
             path = urlsplit(self.path).path
             if path.startswith("/audio/"):
                 self.send_audio(path)
+                return
+            world = re.fullmatch(r"/world/(town|player|flower|bakery|workshop|library|community|characters)\.(json|glb)", path)
+            if world:
+                self.send_world(world[1], world[2])
                 return
             if path == "/api/session":
                 with connect() as conn:
@@ -408,21 +437,24 @@ class Handler(BaseHTTPRequestHandler):
                             raise
                         self.send_json({"authenticated": False})
                 return
-            files = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
-                     "/style.css": ("style.css", "text/css"),
-                     "/login.css": ("login.css", "text/css"),
-                     "/login-scene.js": ("login-scene.js", "text/javascript"),
-                     "/i18n.js": ("i18n.js", "text/javascript"),
-                     "/scene.js": ("scene.js", "text/javascript")}
+            files = {"/": ("game/index.html", "text/html"),
+                     "/game/style.css": ("game/style.css", "text/css"),
+                     "/game/main.js": ("game/main.js", "text/javascript"),
+                     "/game/navigation.js": ("game/navigation.js", "text/javascript"),
+                     "/game/i18n.js": ("i18n.js", "text/javascript"),
+                     "/game/login-town.jpg": ("game/login-town.jpg", "image/jpeg")}
+            for file in ("vendor/three.module.min.js", "vendor/three.core.min.js",
+                         "vendor/loaders/GLTFLoader.js", "vendor/utils/BufferGeometryUtils.js"):
+                files["/game/" + file] = ("game/" + file, "text/javascript")
             if path not in files:
                 raise GameError("页面不存在。", 404)
             name, content_type = files[path]
             data = (ROOT / "web" / name).read_bytes()
             self.send_response(200)
-            self.send_header("Content-Type", content_type + "; charset=utf-8")
+            self.send_header("Content-Type", content_type if content_type.startswith("image/") else content_type + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self' blob:; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
             self.end_headers()
             self.wfile.write(data)
         except GameError as exc:

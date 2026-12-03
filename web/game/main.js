@@ -1,0 +1,1174 @@
+import * as THREE from "/game/vendor/three.module.min.js";
+import { GLTFLoader } from "/game/vendor/loaders/GLTFLoader.js";
+import { Navigation } from "/game/navigation.js";
+
+const $ = id => document.getElementById(id);
+const clamp = (x, a, b) => Math.max(a, Math.min(x, b));
+const REACH = 1.9;
+const DEFAULT_BINDS = {up:"KeyW",down:"KeyS",left:"KeyA",right:"KeyD",sprint:"ShiftLeft",pickup:"KeyE",talk:"KeyF",tasks:"KeyV",map:"KeyM",settings:"KeyC",hide:"KeyH",slot1:"F1",slot2:"F2",slot3:"F3",slot4:"F4",slot5:"F5",slot6:"F6"};
+const BIND_ORDER = Object.keys(DEFAULT_BINDS);
+const BIND_CODE = /^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-2])|Shift(Left|Right)|Space)$/;
+const MUSIC_FILES = {day:"白日散步", hearth:"炉边", night:"雪夜", show:"木偶戏", quiet:"安静"};
+const GLYPHS = {glasses:"▰",socks:"♧",thread:"◎",cotton:"☁",buttons:"⠿",paint:"▥",ribbon:"⋈",cookies:"●",card:"✉",coin:"◉",flower:"✿",flags:"⚑"};
+const BIG_NAMES = {cardboard:"纸箱", cloth:"布卷", lights:"旧灯串"};
+const GUARDS = {
+  night_flower: {name:"萝丝", radius:4.2, sweep:[[-4.2,1.6],[4.2,1.6]], period:16, delay:0},
+  night_home: {name:"芬恩", radius:3.6, sweep:[[3.0,2.8],[3.0,-2.2]], period:12, delay:2},
+};
+const CINEMA_LINES = [
+  "诺拉推开社区中心的门，看见搭好的舞台，高兴地跳了起来。",
+  "圣诞老人听见孩子说想要什么，背着袋子越过山和小屋，把礼物送到每个孩子手里。",
+  "观众席上是父母、汉克、艾达、格温和三个孩子。诺拉从幕布后探出头，鞠了一躬。",
+];
+
+class Api {
+  async request(path, data) {
+    let response;
+    try {
+      response = await fetch("/api/" + path, data === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)});
+    } catch { throw new Error("连接本地服务失败，请确认项目正在运行。"); }
+    const result = await response.json();
+    if (!response.ok) { const error = new Error(result.error || "操作未完成"); error.status = response.status; throw error; }
+    return result;
+  }
+}
+
+function sprite(label, color="#f2e8d4") {
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(2, Math.ceil(label.length / 8) + 1);
+  canvas.width = 256; canvas.height = 72;
+  const ctx = canvas.getContext("2d");
+  ctx.font = "600 26px 'Microsoft YaHei',sans-serif";
+  const width = Math.min(248, ctx.measureText(label).width + 34);
+  ctx.fillStyle = "#1c2824d9";
+  ctx.fillRect(128 - width / 2, 8, width, 46);
+  ctx.strokeStyle = color; ctx.lineWidth = 2;
+  ctx.strokeRect(128 - width / 2, 8, width, 46);
+  ctx.fillStyle = color; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(label, 128, 32, 240);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const material = new THREE.SpriteMaterial({map:texture, transparent:true, depthTest:false});
+  const sprite = new THREE.Sprite(material);
+  sprite.scale.set(1.6 * scale * 0.62, 0.44, 1);
+  sprite.renderOrder = 5;
+  return sprite;
+}
+
+class Marker {
+  constructor(obj, groundY) {
+    this.obj = obj;
+    this.group = new THREE.Group();
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(.34, .42, 24),
+      new THREE.MeshBasicMaterial({color:0xd4a16c, transparent:true, opacity:.75, side:THREE.DoubleSide, depthWrite:false}));
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = .045;
+    this.ring = ring;
+    this.group.add(ring);
+    this.person = obj.kind === "npc" || obj.kind === "kids";
+    if (!this.person) {
+      const bob = new THREE.Mesh(
+        new THREE.SphereGeometry(.07, 10, 8),
+        new THREE.MeshBasicMaterial({color:0xf2c984}));
+      bob.position.y = .62;
+      this.bob = bob;
+      this.group.add(bob);
+    }
+    this.label = sprite(obj.label, obj.kind === "door" ? "#bfd8c2" : "#f2e8d4");
+    this.label.position.y = this.labelHeight(obj);
+    this.group.add(this.label);
+    this.group.position.set(obj.x, groundY, -obj.y);
+    this.pickup = obj.kind === "pickup" || ["glasses","socks","thread","cotton","buttons","paint","cardboard","lightbox","flowerpots","scraps","well","coin_drawer","coin_counter"].includes(obj.id);
+  }
+  refresh(obj, groundY) {
+    this.obj = obj;
+    this.group.position.set(obj.x, groundY, -obj.y);
+    this.label.material.map.dispose();
+    const fresh = sprite(obj.label, obj.kind === "door" ? "#bfd8c2" : "#f2e8d4");
+    fresh.position.y = this.labelHeight(obj);
+    this.group.remove(this.label);
+    this.label = fresh;
+    this.group.add(fresh);
+  }
+  labelHeight(obj) {
+    if (obj.kind === "kids") return 1.62;
+    if (obj.kind === "npc") return 1.82;
+    return 1.35;
+  }
+  setNear(near, t) {
+    this.ring.material.opacity = near ? .95 : .5 + Math.sin(t * 2.2) * .18;
+    this.ring.scale.setScalar(near ? 1.12 : 1);
+  }
+  dispose() { this.group.traverse(node => { if (node.material) { node.material.map?.dispose?.(); node.material.dispose(); } }); }
+}
+
+class App {
+  constructor() {
+    this.api = new Api();
+    this.prefs = this.loadPrefs();
+    this.state = null;
+    this.busy = false;
+    this.keys = new Set();
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(58, 1, .08, 400);
+    this.renderer = new THREE.WebGLRenderer({canvas:$("scene"), antialias:true, powerPreference:"high-performance"});
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
+    this.loader = new GLTFLoader();
+    this.models = new Map();
+    this.data = new Map();
+    this.markers = new Map();
+    this.figures = new Map();
+    this.lighting = new THREE.Group();
+    this.scene.add(this.lighting);
+    this.worldRoot = new THREE.Group();
+    this.scene.add(this.worldRoot);
+    this.avatar = new THREE.Group();
+    this.scene.add(this.avatar);
+    this.guardCone = null;
+    this.raycaster = new THREE.Raycaster();
+    this.yaw = 2.5; this.pitch = .42; this.dist = 3.6;
+    this.position = [0, 0]; this.foot = 0;
+    this.walkTime = 0; this.last = 0; this.moving = false;
+    this.lastMoveSent = 0;
+    this.holdStart = 0;
+    this.route = []; this.goal = null;
+    this.currentMap = null; this.currentLevel = 0;
+    this.setupGameUI();
+    this.applyI18n();
+    this.boot();
+    this.renderer.setAnimationLoop(time => this.frame(time));
+  }
+
+  t(key) { return window.townI18n ? window.townI18n.t(this.prefs.lang, key) : key; }
+  tr(text) { return window.townI18n ? window.townI18n.phrase(this.prefs.lang, text) : text; }
+  loadPrefs() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem("apple-town-settings") || "{}") || {}; } catch { saved = {}; }
+    const binds = {};
+    if (saved.binds && typeof saved.binds === "object") for (const id of BIND_ORDER) if (BIND_CODE.test(saved.binds[id])) binds[id] = saved.binds[id];
+    return {lang: saved.lang === "en" ? "en" : "zh", music:["auto","day","hearth","night","show","quiet"].includes(saved.music) ? saved.music : "auto",
+            volume: Number.isFinite(saved.volume) ? clamp(saved.volume, 0, 1) : .7, binds,
+            cam:["near","mid","far"].includes(saved.cam) ? saved.cam : "mid"};
+  }
+  savePrefs() { localStorage.setItem("apple-town-settings", JSON.stringify(this.prefs)); }
+  bindings() { return {...DEFAULT_BINDS, ...this.prefs.binds}; }
+
+  applyI18n() {
+    document.documentElement.lang = this.prefs.lang === "en" ? "en" : "zh-CN";
+    document.querySelectorAll("[data-i18n-html]").forEach(el => { el.innerHTML = this.t(el.dataset.i18nHtml); });
+    document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = this.t(el.dataset.i18n); });
+    document.querySelectorAll("[data-i18n-placeholder]").forEach(el => { el.placeholder = this.t(el.dataset.i18nPlaceholder); });
+    document.querySelectorAll("[data-i18n-aria]").forEach(el => { el.setAttribute("aria-label", this.t(el.dataset.i18nAria)); });
+    document.title = this.t("ui.title");
+  }
+
+  // ---------- 登录与模式 ----------
+  async boot() {
+    try { this.state = await this.api.request("session"); }
+    catch (error) { this.fatal(error.message); return; }
+    this.setupAuthUI();
+    if (!this.state.authenticated) { this.showEntry(); return; }
+    if (this.state.settings.mode === "pending") { this.showMode(); return; }
+    this.enterGame();
+  }
+  fatal(text) { $("loading-title").textContent = "无法启动"; $("loading-message").textContent = text; $("progress").hidden = true; $("retry").hidden = false; }
+  showEntry() {
+    $("loading").hidden = true;
+    for (const id of ["mode-screen", "game-screen"]) $(id).hidden = true;
+    $("entry").hidden = false;
+  }
+  setupAuthUI() {
+    $("login-tab").onclick = () => this.authTab(false);
+    $("register-tab").onclick = () => this.authTab(true);
+    $("toggle-password").onclick = () => {
+      const input = $("password");
+      input.type = input.type === "password" ? "text" : "password";
+    };
+    $("auth-form").onsubmit = async event => {
+      event.preventDefault();
+      $("auth-error").textContent = "";
+      const username = $("username").value.trim();
+      const password = $("password").value;
+      if (this.registering && password !== $("confirm").value) { $("auth-error").textContent = this.t("auth.mismatch"); return; }
+      this.busy = true;
+      try {
+        this.state = await this.api.request(this.registering ? "register" : "login", {username, password});
+        if (this.state.settings.mode === "pending") this.showMode(); else this.enterGame();
+      } catch (error) { $("auth-error").textContent = this.tr(error.message); }
+      this.busy = false;
+    };
+  }
+  authTab(registering, silent) {
+    this.registering = registering;
+    $("login-tab").classList.toggle("active", !registering);
+    $("register-tab").classList.toggle("active", registering);
+    $("confirm-wrap").hidden = !registering;
+    $("auth-title").textContent = this.t(registering ? "auth.title-reg" : "auth.title");
+    $("auth-subtitle").textContent = this.t(registering ? "auth.subtitle-reg" : "auth.subtitle");
+    $("auth-submit").textContent = this.t(registering ? "auth.submit-reg" : "auth.submit");
+    if (!silent) $("auth-error").textContent = "";
+  }
+  showMode() {
+    $("loading").hidden = true;
+    $("entry").hidden = true; $("game-screen").hidden = true; $("mode-screen").hidden = false;
+    $("welcome").textContent = this.fill("mode.welcome", {name:this.state.username});
+    $("choose-api").onclick = () => $("api-dialog").showModal();
+    $("close-api").onclick = () => $("api-dialog").close();
+    $("api-form").onsubmit = async event => {
+      event.preventDefault();
+      $("api-error").textContent = "";
+      this.busy = true;
+      try {
+        this.state = await this.api.request("config", {base_url:$("base-url").value.trim(), model:$("model").value.trim(),
+          key:$("api-key").value.trim(), provider:$("api-provider").value});
+        $("api-dialog").close();
+        this.enterGame();
+      } catch (error) { $("api-error").textContent = this.tr(error.message); }
+      this.busy = false;
+    };
+    $("choose-offline").onclick = async () => {
+      try { this.state = await this.api.request("mode", {mode:"offline"}); this.enterGame(); }
+      catch (error) { $("mode-error").textContent = this.tr(error.message); }
+    };
+    $("resume").onclick = () => this.enterGame();
+    $("mode-logout").onclick = async () => { await this.api.request("logout", {}); location.reload(); };
+  }
+  fill(key, map) { return Object.entries(map).reduce((text, [name, value]) => text.replaceAll("{" + name + "}", value), this.t(key)); }
+
+  // ---------- 3D 启动 ----------
+  async enterGame() {
+    $("entry").hidden = true; $("mode-screen").hidden = true;
+    $("game-screen").hidden = false;
+    $("loading").hidden = false;
+    $("loading-title").textContent = this.t("ui.loading");
+    this.setupGameUI();
+    try {
+      await this.loadWorld();
+    } catch (error) { this.fatal(error.message + "（请确认 web/world 模型已导出）"); return; }
+    $("loading").hidden = true;
+    this.applyState(this.state, true);
+    this.applyPrefs();
+    $("scene").focus();
+  }
+
+  async getData(key) {
+    if (!this.data.has(key)) {
+      const promise = fetch("/world/" + key + ".json").then(r => { if (!r.ok) throw new Error("找不到场景配置 " + key); return r.json(); })
+        .catch(e => { this.data.delete(key); throw e; });
+      this.data.set(key, promise);
+    }
+    return this.data.get(key);
+  }
+  async getModel(asset, showProgress) {
+    if (this.models.has(asset)) return this.models.get(asset);
+    const promise = this.loader.loadAsync("/world/" + asset, e => {
+      if (showProgress && e.total) $("progress").value = clamp(e.loaded / e.total, 0, 1);
+    }).then(gltf => gltf.scene).catch(e => { this.models.delete(asset); throw e; });
+    this.models.set(asset, promise);
+    return promise;
+  }
+
+  async loadWorld() {
+    const [townData, castData] = await Promise.all([this.getData("town"), this.getData("characters")]);
+    const [town, castScene] = await Promise.all([this.getModel(townData.asset, true), this.getModel(castData.asset)]);
+    this.townModel = town;
+    this.castMeta = castData.cast;
+    this.cast = new Map();
+    for (const id of Object.keys(castData.cast)) {
+      const node = castScene.getObjectByName(id);
+      if (!node) throw new Error("角色模型缺少 " + id);
+      this.cast.set(id, node);
+    }
+    const santa = this.cloneActor("santa");
+    santa.scale.setScalar(1.52 / (castData.cast.santa.height || 1.52));
+    this.character = santa;
+    this.avatar.add(santa);
+    this.town = {data:townData, model:town};
+    this.preloadInteriors();
+  }
+  cloneActor(id) {
+    const actor = this.cast.get(id).clone(true);
+    actor.traverse(node => {
+      if (!node.isMesh || !node.material) return;
+      const materials = Array.isArray(node.material) ? node.material : [node.material];
+      const copies = materials.map(material => {
+        const copy = material.clone();
+        copy.userData.baseOpacity = copy.opacity ?? 1;
+        return copy;
+      });
+      node.material = Array.isArray(node.material) ? copies : copies[0];
+      node.castShadow = false;
+    });
+    const shades = actor.getObjectByName("sunglasses");
+    if (shades) shades.visible = false;
+    return actor;
+  }
+  makeActor(signature, label) {
+    const group = new THREE.Group();
+    if (signature === "kids") {
+      [["pip", -.46, .12, .45], ["archie", .02, -.06, .1], ["didi", .42, .14, -.25]].forEach(([id, x, z, yaw]) => {
+        const child = this.cloneActor(id);
+        child.position.set(x, 0, z);
+        child.rotation.y = yaw;
+        group.add(child);
+      });
+    } else group.add(this.cloneActor(signature));
+    if (label) {
+      const name = sprite(this.tr(label));
+      name.position.y = (this.castMeta[signature]?.height || 1.5) + .2;
+      name.scale.multiplyScalar(.8);
+      group.add(name);
+    }
+    return {group, signature, phase: Math.random() * Math.PI * 2, ground: 0};
+  }
+  releaseActor(entry) {
+    this.scene.remove(entry.group);
+    entry.group.traverse(node => {
+      if (node.isMesh && node.material) {
+        const materials = Array.isArray(node.material) ? node.material : [node.material];
+        materials.forEach(material => material.dispose());
+      }
+      if (node.isSprite && node.material) { node.material.map?.dispose(); node.material.dispose(); }
+    });
+  }
+  async preloadInteriors() {
+    for (const key of ["flower", "bakery", "workshop", "library", "community"]) {
+      try {
+        const data = await this.getData(key);
+        this.getModel(data.asset, false).catch(() => {});
+      } catch {}
+    }
+  }
+
+  async switchScene(sceneId, position) {
+    const info = this.state.world.scenes[sceneId];
+    if (this.currentMap === info.map && this.currentLevel === info.level) {
+      this.setNav(info, position);
+      return;
+    }
+    document.body.dataset.loading = "true";
+    $("loading").hidden = false;
+    $("loading-title").textContent = this.t("ui.loading");
+    try {
+      const data = await this.getData(info.map);
+      const model = await this.getModel(data.asset, true);
+      for (const child of [...this.worldRoot.children]) this.worldRoot.remove(child);
+      this.worldRoot.add(model);
+      this.currentModel = model;
+      this.currentMap = info.map;
+      this.currentLevel = info.level;
+      if (info.map === "flower") {
+        model.traverse(node => {
+          if (node.name.startsWith("Upper_")) node.visible = info.level === 1;
+          if (node.name.startsWith("Lower_")) node.visible = info.level === 0;
+        });
+      }
+      this.currentData = data;
+      this.setNav(info, position);
+    } catch (error) { this.fatal(error.message); return; }
+    $("loading").hidden = true;
+  }
+  setNav(info, position) {
+    this.nav = new Navigation(this.currentData.levels[info.level]);
+    this.position = position.slice();
+    this.foot = this.nav.elevation(...position) ?? 0;
+    this.route = []; this.goal = null;
+    this.lightScene(info);
+  }
+
+  lightScene(info) {
+    this.lighting.clear();
+    const night = !!info.night;
+    const town = info.map === "town";
+    const phase = this.state?.progress?.phase || "morning";
+    const dusk = phase === "dusk";
+    if (town) {
+      const sky = night ? "#101a26" : dusk ? "#c8a06a" : "#a7b1b4";
+      this.scene.background = new THREE.Color(sky);
+      this.scene.fog = new THREE.Fog(sky, 60, night ? 150 : 200);
+      this.lighting.add(new THREE.HemisphereLight(night ? "#31435e" : dusk ? "#ffdcae" : "#daeaff", "#4a4438", night ? .8 : dusk ? 2.0 : 2.15));
+      const sun = new THREE.DirectionalLight(night ? "#5a70a0" : dusk ? "#ffb46a" : "#fff1d7", night ? .5 : dusk ? 1.6 : 2.1);
+      sun.position.set(-22, 45, 30);
+      this.lighting.add(sun);
+    } else {
+      this.scene.background = new THREE.Color(night ? "#0c141c" : "#3d4a41");
+      this.scene.fog = null;
+      this.lighting.add(new THREE.HemisphereLight(night ? "#2c3a4a" : "#fff0d7", night ? "#191d18" : "#8a7a63", night ? .5 : 1.5));
+      if (!night) {
+        const fill = new THREE.DirectionalLight("#ffe5bd", .9);
+        fill.position.set(-8, 12, 10);
+        this.lighting.add(fill);
+      }
+    }
+    for (const lamp of (this.currentData.lamps || [])) {
+      const energy = night ? lamp.energy * .9 : lamp.energy * (town ? .35 : .6);
+      const light = new THREE.PointLight(new THREE.Color().setRGB(...lamp.color), clamp(energy * .055, 0, 30), 13);
+      light.position.set(lamp.position[0], lamp.position[2], -lamp.position[1]);
+      this.lighting.add(light);
+    }
+    $("night-vignette").hidden = !night;
+  }
+
+  // ---------- 状态同步 ----------
+  applyState(state, initial=false) {
+    const previous = this.state;
+    this.state = state;
+    const p = state.progress;
+    const info = state.world.scenes[p.scene];
+    $("location").textContent = info.name;
+    $("phase-name").textContent = this.t("phase." + p.phase) || state.world.phase;
+    $("game-error").textContent = "";
+    if (initial || previous?.progress?.scene !== p.scene) {
+      this.switchScene(p.scene, p.position);
+      this.markers.forEach(marker => { this.scene.remove(marker.group); marker.dispose(); });
+      this.markers.clear();
+    }
+    if (initial || previous?.progress?.phase !== p.phase) this.lightScene(info);
+    this.syncMarkers(state.world.objects);
+    this.syncFigures(state);
+    this.syncHud(p);
+    this.syncDialogue(p, previous);
+    this.updateMusic();
+    if (previous && p.detected > previous.progress.detected) $("warning-dialog").showModal();
+    $("warning-ok").onclick = () => $("warning-dialog").close();
+    if (p.cutscene_at && !p.ending) this.cinema = {start:p.cutscene_at};
+    else if (p.ending) { this.cinema = null; $("cinema").hidden = true; }
+    $("save-status").textContent = this.state.updated_at ? "" : "";
+    if (!p.alias && !this.aliasShown) { this.aliasShown = true; $("alias-dialog").showModal(); }
+    $("restart").hidden = !p.ending;
+  }
+
+  syncMarkers(objects) {
+    const seen = new Set();
+    const groundAt = (x, y) => this.nav?.elevation(x, y) ?? 0;
+    for (const obj of objects) {
+      if (obj.id === "dropped" && this.markers.has("dropped")) { this.markers.get("dropped").refresh(obj, groundAt(obj.x, obj.y)); seen.add("dropped"); continue; }
+      if (this.markers.has(obj.id)) { this.markers.get(obj.id).refresh(obj, groundAt(obj.x, obj.y)); }
+      else {
+        const marker = new Marker(obj, groundAt(obj.x, obj.y));
+        this.markers.set(obj.id, marker);
+        this.scene.add(marker.group);
+      }
+      seen.add(obj.id);
+    }
+    for (const [id, marker] of this.markers) {
+      if (!seen.has(id)) { this.scene.remove(marker.group); marker.dispose(); this.markers.delete(id); }
+    }
+  }
+
+  syncFigures(state) {
+    const want = new Map();
+    const p = state.progress;
+    const here = (x, y) => [x, this.nav?.elevation(x, y) ?? 0, -y];
+    if (p.scene === "flower") {
+      if (!p.phase.startsWith("night")) {
+        if (state.world.nora_scene === "flower") want.set("nora", {color:0xc46a82, name:"诺拉", at:here(2.15, -.77)});
+        want.set("rose", {color:0x8c5b62, name:"萝丝", at:here(1.8, .6)});
+        want.set("finn", {color:0x5a6e5c, name:"芬恩", at:here(3.4, 2.2)});
+      }
+    } else if (p.scene === "bakery") want.set("hank", {color:0x9c6b4a, name:"汉克", at:here(3.0, -1.6)});
+    else if (p.scene === "workshop") want.set("gwen", {color:0x6b5a7c, name:"格温", at:here(.8, 1.8)});
+    else if (p.scene === "library") want.set("ada", {color:0x5f7a86, name:"艾达", at:here(4.6, -1.5)});
+    else if (p.scene === "town") {
+      if (state.world.nora_scene === "square") want.set("nora", {color:0xc46a82, name:"诺拉", at:here(8, -6)});
+      if (state.world.nora_scene === "park") want.set("nora", {color:0xc46a82, name:"诺拉", at:here(30, 33.5)});
+      if (p.phase !== "night") want.set("kids", {color:0x7d8a5c, name:"三个孩子", at:here(7, -5)});
+    }
+    const guard = state.world.guard;
+    if (guard) want.set("guard", {color:0x8c4c42, name:guard.name, at:[guard.x, this.nav?.elevation(guard.x, guard.y) ?? 0, -guard.y], guard});
+    for (const [id, figure] of this.figures) {
+      if (!want.has(id)) { this.releaseActor(figure); this.figures.delete(id); }
+    }
+    for (const [id, spec] of want) {
+      const signature = id === "kids" ? "kids" : id === "guard" ? (spec.name === "萝丝" ? "rose" : "finn") : id;
+      let figure = this.figures.get(id);
+      if (!figure || figure.signature !== signature) {
+        if (figure) this.releaseActor(figure);
+        figure = this.makeActor(signature, id === "guard" ? spec.name : "");
+        this.figures.set(id, figure);
+        this.scene.add(figure.group);
+      }
+      figure.ground = spec.at[1];
+      figure.group.position.set(spec.at[0], spec.at[1], spec.at[2]);
+      if (spec.guard) {
+        const angle = spec.guard.angle;
+        figure.group.rotation.y = Math.atan2(Math.cos(angle), -Math.sin(angle));
+        this.updateGuardCone(spec.guard, spec.at);
+      }
+    }
+    if (!guard && this.guardCone) { this.scene.remove(this.guardCone); this.guardCone = null; }
+  }
+  updateCast() {
+    for (const figure of this.figures.values()) {
+      figure.group.position.y = figure.ground + Math.sin(this.walkTime * 1.5 + figure.phase) * .012;
+    }
+  }
+  updateGuardCone(guard, at) {
+    if (!this.guardCone) {
+      const geometry = new THREE.CircleGeometry(1, 18, -.62, 1.24);
+      geometry.rotateX(-Math.PI / 2);
+      this.guardCone = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({color:0xf0c276, transparent:true, opacity:.16, side:THREE.DoubleSide, depthWrite:false}));
+      this.guardCone.renderOrder = 3;
+      this.scene.add(this.guardCone);
+    }
+    this.guardCone.position.set(at[0], at[1] + .08, at[2]);
+    this.guardCone.rotation.y = guard.angle;
+    this.guardCone.scale.setScalar(guard.radius);
+  }
+
+  syncHud(p) {
+    const hotbar = $("hotbar");
+    hotbar.replaceChildren();
+    const entries = Object.entries(p.inventory || {});
+    for (let i = 0; i < 6; i++) {
+      const button = document.createElement("button");
+      button.type = "button";
+      const entry = entries[i];
+      if (entry) {
+        const [item, count] = entry;
+        const zhName = ({glasses:"旧墨镜",socks:"袜子",thread:"线团",cotton:"棉花",buttons:"纽扣",paint:"颜料",ribbon:"缎带",cookies:"圣诞饼干",card:"邀请卡",coin:"硬币",flower:"花盆",flags:"彩旗"})[item] || item;
+        button.innerHTML = `<span class="num">F${i + 1}</span><i>${GLYPHS[item] || "•"}</i><em>${this.tr(zhName)}${count > 1 ? "×" + count : ""}</em>`;
+        button.dataset.item = item;
+        button.onclick = () => this.useSlot(item);
+      } else {
+        button.innerHTML = `<span class="num">F${i + 1}</span><i style="opacity:.25">·</i>`;
+        button.disabled = true;
+      }
+      hotbar.append(button);
+    }
+    $("carry-status").hidden = !p.carrying;
+    if (p.carrying) $("carry-label").textContent = "抱着：" + (BIG_NAMES[p.carrying] || p.carrying) + " · 走得慢";
+    $("current-goal").textContent = this.tr(this.state.world.goal) || this.state.world.goal;
+    const list = $("task-list");
+    list.replaceChildren();
+    const modules = [["puppets","三只木偶"],["backdrop","舞台背景"],["curtain","布帘"],["lights","灯串"],["cookies","圣诞点心"]];
+    for (const [key, label] of modules) {
+      const row = document.createElement("div");
+      row.textContent = this.tr("task." + key) || label;
+      row.className = p.prepared[key] ? "done" : "";
+      list.append(row);
+    }
+    const clues = $("clue-list");
+    clues.replaceChildren();
+    for (const clue of p.clues || []) { const row = document.createElement("div"); row.textContent = this.tr(clue) || clue; clues.append(row); }
+    $("nora-location").textContent = this.state.world.nora_scene ? this.fill("ui.nora-at", {place:this.t("place." + this.state.world.nora_scene) || this.state.world.nora_scene}) : "";
+    const chatLog = $("chat-log");
+    chatLog.replaceChildren();
+    for (const item of (p.chat || []).slice(-12)) {
+      const row = document.createElement("p");
+      const who = item.role === "user" ? (p.alias || "你") : "诺拉";
+      row.innerHTML = `<b>${who}</b>：${item.content}`;
+      chatLog.append(row);
+    }
+    chatLog.scrollTop = chatLog.scrollHeight;
+    if (this.journalDirty) return;
+    if ($("journal").value !== (p.journal || "")) $("journal").value = p.journal || "";
+  }
+
+  syncDialogue(p, previous) {
+    if (p.message && p.message !== previous?.progress?.message) {
+      $("dialogue").hidden = false;
+      $("speaker").textContent = this.tr(p.speaker) || p.speaker;
+      $("dialogue-text").textContent = this.tr(p.message) || p.message;
+      if (p.speaker === "诺拉" && p.phase !== "night") this.speakBlip(470);
+      else if (p.speaker !== "旁白") this.speakBlip(250);
+    }
+  }
+  speakBlip(base) {
+    try {
+      this.audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
+      const now = this.audioCtx.currentTime;
+      for (let i = 0; i < Math.min(10, 4 + i); i++) {}
+      for (let i = 0; i < 8; i++) {
+        const osc = this.audioCtx.createOscillator(), gain = this.audioCtx.createGain();
+        osc.type = i % 3 ? "triangle" : "sawtooth";
+        osc.frequency.value = base * (1 + (i % 5) * .07);
+        gain.gain.setValueAtTime(.0001, now + i * .09);
+        gain.gain.linearRampToValueAtTime(.015 * this.prefs.volume, now + i * .09 + .01);
+        gain.gain.exponentialRampToValueAtTime(.0001, now + i * .09 + .06);
+        osc.connect(gain); gain.connect(this.audioCtx.destination);
+        osc.start(now + i * .09); osc.stop(now + i * .09 + .07);
+      }
+    } catch {}
+  }
+
+  // ---------- 音乐 ----------
+  updateMusic() {
+    if (!this.musicOn || !this.state) return;
+    const p = this.state.progress;
+    let id = this.prefs.music;
+    if (id === "auto") id = p.phase === "night" ? "night" : p.phase === "christmas" ? "show" : p.phase === "dusk" ? "hearth" : (p.scene === "town" ? "day" : "hearth");
+    if (this.track !== id) {
+      this.track = id;
+      this.musicAudio ??= new Audio();
+      this.musicAudio.loop = true;
+      this.musicAudio.src = "/audio/" + encodeURIComponent(MUSIC_FILES[id] + ".mp3");
+      this.musicAudio.volume = this.prefs.volume * .8;
+    }
+    this.musicAudio?.play().catch(() => {});
+  }
+  setSound(on) {
+    this.musicOn = on;
+    if (on) this.updateMusic();
+    else this.musicAudio?.pause();
+    for (const id of ["game-sound"]) $(id).textContent = on ? this.t("ui.sound-on") : this.t("ui.sound-off");
+  }
+
+  // ---------- 交互 ----------
+  candidates() {
+    if (!this.state || !this.nav) return [];
+    const p = this.state.progress;
+    const objects = this.state.world.objects;
+    const rows = [];
+    for (const obj of objects) {
+      const d = Math.hypot(obj.x - this.position[0], obj.y - this.position[1]);
+      if (d <= REACH) rows.push({obj, d});
+    }
+    rows.sort((a, b) => a.d - b.d);
+    return rows;
+  }
+  prompt() {
+    const rows = this.candidates();
+    const best = rows[0];
+    const button = $("interact");
+    if (!best) { button.hidden = true; this.holdCandidate = null; $("hold-progress").hidden = true; return; }
+    const obj = best.obj;
+    let verb = "互动";
+    if (obj.kind === "door") verb = obj.dest === "town" ? "离开" : "进入";
+    else if (["glasses","socks","thread","cotton","buttons","paint"].includes(obj.id)) verb = "拿起";
+    else if (obj.id === "cardboard" || obj.id === "lightbox") verb = "抱起";
+    else if (obj.id.startsWith("hide")) verb = "躲进";
+    else if (obj.id === "carousel") verb = "投币乘坐";
+    else if (obj.id === "bedside") verb = "放邀请卡（按住）";
+    else if (obj.kind === "npc") verb = "交谈";
+    else if (obj.id.startsWith("save")) verb = "挂画";
+    button.textContent = "E · " + verb + " · " + (this.tr(obj.label) || obj.label);
+    button.hidden = false;
+    this.holdCandidate = obj.id === "bedside" ? obj : null;
+    for (const [id, marker] of this.markers) marker.setNear(id === obj.id, this.last / 1000);
+  }
+  async interact() {
+    const best = this.candidates()[0];
+    if (!best || this.busy) return;
+    const obj = best.obj;
+    if (obj.kind === "door") { await this.action("interact", {target:obj.id}); return; }
+    if (obj.id === "carousel") {
+      this.choose(this.t("choice.horse"), ["栗色小马","白色小马","灰色小马"].map(l => ({label:this.tr(l) || l, value:l})),
+        value => this.action("interact", {target:"carousel", choice:value}));
+      return;
+    }
+    if (obj.id === "wrapping" && this.state.progress.card_step === 0) {
+      this.choose(this.t("choice.cover"), ["木偶","圣诞树","星星"].map(l => ({label:this.tr(l) || l, value:l})),
+        value => this.action("interact", {target:"wrapping", choice:value}));
+      return;
+    }
+    if (obj.id.startsWith("save")) { this.openSave(obj); return; }
+    if (obj.kind === "hide") { await this.action("interact", {target:obj.id}); return; }
+    if (obj.kind === "npc") {
+      if (obj.id === "nora") { await this.action("interact", {target:"nora"}); $("chat-box").hidden = false; $("chat-input").focus(); return; }
+      if (this.state.progress.scene === "town" && obj.id === "kids") { await this.action("interact", {target:"kids"}); return; }
+      await this.action("interact", {target:obj.id});
+      return;
+    }
+    if (obj.id === "bedside") { this.beginHold(); return; }
+    await this.action("interact", {target:obj.id});
+  }
+  beginHold() {
+    if (this.holding) return;
+    this.holding = true;
+    this.holdStart = performance.now();
+    $("hold-progress").hidden = false;
+    this.action("hold_card", {start:true}).catch(() => {});
+  }
+  endHold() {
+    if (!this.holding) return;
+    const held = (performance.now() - this.holdStart) / 1000;
+    this.holding = false;
+    $("hold-progress").hidden = true;
+    $("hold-progress").firstElementChild.style.width = "0";
+    if (held >= 2.05) this.action("hold_card", {}).catch(() => {});
+  }
+  choose(title, options, onPick) {
+    $("choice-title").textContent = title;
+    const board = $("choice-options");
+    board.replaceChildren();
+    $("choice-error").textContent = "";
+    for (const option of options) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = option.label;
+      button.onclick = () => { $("choice-dialog").close(); onPick(option.value); };
+      board.append(button);
+    }
+    $("close-choice").onclick = () => $("choice-dialog").close();
+    $("choice-dialog").showModal();
+  }
+  openSave(obj) {
+    $("save-title").textContent = obj.label;
+    const board = $("save-options");
+    board.replaceChildren();
+    $("save-error").textContent = "";
+    const slots = this.state.slots || [];
+    for (let slot = 1; slot <= 3; slot++) {
+      const info = slots.find(item => item.slot === slot);
+      const row = document.createElement("div");
+      row.style.display = "flex"; row.style.gap = "8px"; row.style.alignItems = "center";
+      const label = document.createElement("span");
+      label.style.flex = "1";
+      label.textContent = info ? `${info.alias} · ${this.tr("phase." + info.phase) || info.phase}` : this.t("save.empty");
+      row.append(label);
+      const save = document.createElement("button");
+      save.type = "button"; save.textContent = this.t("save.store");
+      save.onclick = () => this.action("save_slot", {slot}).then(() => $("save-dialog").close()).catch(e => $("save-error").textContent = this.tr(e.message));
+      row.append(save);
+      if (info) {
+        const load = document.createElement("button");
+        load.type = "button"; load.textContent = this.t("save.load");
+        load.onclick = () => this.action("load_slot", {slot}).then(() => $("save-dialog").close()).catch(e => $("save-error").textContent = this.tr(e.message));
+        row.append(load);
+      }
+      board.append(row);
+    }
+    $("save-dialog").showModal();
+  }
+  async useSlot(item) {
+    if (item === "glasses") { await this.action("glasses", {}); return; }
+    if (["socks","thread","cotton","buttons","paint"].includes(item)) { this.action("drop_item", {item}).catch(e => this.flash(e.message)); return; }
+    if (item === "cookies") { this.action("drop_item", {item}).catch(e => this.flash(e.message)); return; }
+    this.flash(this.t("ui.no-use"));
+  }
+  flash(text) { $("game-error").textContent = this.tr(text) || text; setTimeout(() => { if ($("game-error").textContent === (this.tr(text) || text)) $("game-error").textContent = ""; }, 2600); }
+
+  async action(kind, data = {}) {
+    if (!this.state) return;
+    this.busy = true;
+    try {
+      const state = await this.api.request("action", {action:kind, revision:this.state.revision, ...data});
+      this.applyState(state);
+    } catch (error) {
+      if (error.status === 409) { try { this.state = await this.api.request("session"); this.applyState(this.state, true); } catch {} }
+      else if (kind !== "move") this.flash(error.message);
+      else { try { this.state = await this.api.request("session"); this.applyState(this.state, true); } catch {} }
+    }
+    this.busy = false;
+  }
+
+  // ---------- 移动与相机 ----------
+  walkable(x, y, foot) {
+    const height = this.nav.elevation(x, y);
+    if (height === null) return null;
+    if (foot !== undefined && Math.abs(height - foot) > 1.8) return null;
+    return height;
+  }
+  free(x, y, foot) {
+    // 探测半径必须小于半个格子。否则站在贴墙那一格的中心，探测点会四舍五入进墙里，整格平地都走不了。
+    const radius = (this.nav?.step || .48) * .42;
+    const diag = radius * .72;
+    for (const [dx, dy] of [[radius, 0], [-radius, 0], [0, radius], [0, -radius], [diag, diag], [-diag, diag], [diag, -diag], [-diag, -diag]]) {
+      if (this.walkable(x + dx, y + dy, foot) === null) return false;
+    }
+    return true;
+  }
+  tryStep(dx, dy) {
+    const [x, y] = this.position;
+    const next = this.walkable(x + dx, y + dy, this.foot);
+    if (next === null || !this.free(x + dx, y + dy, this.foot)) {
+      const sideX = this.walkable(x + dx, y, this.foot);
+      if (sideX !== null && this.free(x + dx, y, this.foot)) { dy = 0; }
+      else {
+        const sideY = this.walkable(x, y + dy, this.foot);
+        if (sideY !== null && this.free(x, y + dy, this.foot)) { dx = 0; }
+        else return false;
+      }
+    }
+    if (Math.abs(dx) + Math.abs(dy) < 1e-4) return false;
+    const height = this.walkable(x + dx, y + dy, this.foot);
+    this.position = [x + dx, y + dy];
+    this.foot = THREE.MathUtils.lerp(this.foot, height, .5);
+    const heading = Math.atan2(dx, -dy);
+    const turn = Math.atan2(Math.sin(heading - this.avatar.rotation.y), Math.cos(heading - this.avatar.rotation.y));
+    this.avatar.rotation.y += turn * .35;
+    return true;
+  }
+  inputDirection() {
+    const b = this.bindings();
+    const has = (...codes) => codes.some(code => this.keys.has(code));
+    const forward = Number(has(b.up, "ArrowUp")) - Number(has(b.down, "ArrowDown"));
+    const right = Number(has(b.right, "ArrowRight")) - Number(has(b.left, "ArrowLeft"));
+    if (!forward && !right) return null;
+    const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
+    const length = Math.hypot(forward, right);
+    return [(-s * forward + c * right) / length, (c * forward + s * right) / length];
+  }
+  updateMovement(dt) {
+    if (!this.nav || this.busy || (this.state?.progress?.cutscene_at && !this.state?.progress?.ending)) return;
+    const locked = !!this.state?.world?.blocked;
+    let moved = false;
+    const direction = this.inputDirection();
+    if (direction) {
+      this.route = []; this.goal = null;
+      const sprint = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+      const speed = (sprint ? 5.4 : 3.2) * (this.state.progress.carrying ? .72 : 1);
+      let dx = direction[0] * speed * dt, dy = direction[1] * speed * dt;
+      // 没戴墨镜时不能再往镇里走，但可以沿围栏走回公园。
+      if (locked && dy < 0) {
+        dy = 0;
+        if (performance.now() - (this.lockTold || 0) > 2800) {
+          this.lockTold = performance.now();
+          this.flash("先回公园捡起旧墨镜，再进城。");
+        }
+      }
+      moved = Math.abs(dx) + Math.abs(dy) > 1e-4 && this.tryStep(dx, dy);
+      this.sprinting = sprint;
+    } else if (this.route.length && !locked) {
+      const target = this.route[0];
+      const d = Math.hypot(target[0] - this.position[0], target[1] - this.position[1]);
+      if (d < .1) {
+        this.route.shift();
+        if (!this.route.length) {
+          if (this.goal) this.interact();
+          this.goal = null;
+        }
+      } else {
+        const speed = this.state.progress.scene === "town" ? 5.0 : 2.8;
+        const amount = Math.min(d, speed * dt);
+        moved = this.tryStep((target[0] - this.position[0]) * amount / d, (target[1] - this.position[1]) * amount / d);
+        if (!moved && amount > .005) { this.route = []; this.goal = null; }
+      }
+    }
+    const fixed = this.nav.elevation(...this.position);
+    if (fixed !== null) this.foot = THREE.MathUtils.lerp(this.foot, fixed, Math.min(1, dt * 14));
+    this.moving = moved;
+    if (moved) this.walkTime += dt * (this.sprinting ? 15 : 11);
+    this.avatar.position.set(this.position[0], this.foot, -this.position[1]);
+    if (this.character) {
+      const lift = moved ? Math.abs(Math.sin(this.walkTime)) * .07 : 0;
+      this.character.position.y = THREE.MathUtils.lerp(this.character.position.y, lift, Math.min(1, dt * 16));
+      this.character.rotation.z = moved ? Math.sin(this.walkTime) * .04 : 0;
+      const hide = !!this.state?.progress?.hiding;
+      const worn = !!this.state?.progress?.glasses;
+      this.character.traverse(node => {
+        if (node.name === "sunglasses") node.visible = worn;
+        if (!node.isMesh || !node.material) return;
+        const materials = Array.isArray(node.material) ? node.material : [node.material];
+        for (const material of materials) {
+          const base = material.userData.baseOpacity ?? 1;
+          material.opacity = hide ? base * .35 : base;
+          material.transparent = hide || base < .999;
+        }
+      });
+    }
+    if (!locked || moved) this.sendMove();
+  }
+  sendMove() {
+    const now = performance.now();
+    if (now - this.lastMoveSent < 140) return;
+    this.lastMoveSent = now;
+    this.action("move", {position:[+this.position[0].toFixed(2), +this.position[1].toFixed(2)], sprint:!!this.sprinting});
+  }
+  updateCamera(dt) {
+    if (!this.nav) return;
+    const cinema = this.cinema;
+    if (cinema) { this.cineCamera(); return; }
+    const ride = this.state?.progress?.carousel_at;
+    const riding = ride && (Date.now() / 1000 - ride) < 7 && this.state.progress.scene === "town";
+    const pivotY = this.foot + 1.55;
+    const pivot = new THREE.Vector3(this.position[0], pivotY, -this.position[1]);
+    if (riding) {
+      const t = (Date.now() / 1000 - ride) / 7;
+      const angle = t * Math.PI * 2 + 1.2;
+      pivot.set(0 + Math.sin(angle) * 2.1, 1.9 + Math.sin(t * Math.PI) * .8, -1.2 - Math.cos(angle) * 2.1);
+      this.avatar.position.set(pivot.x, .55, pivot.z);
+    }
+    const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
+    const dir = new THREE.Vector3(Math.sin(this.yaw) * cp, sp, Math.cos(this.yaw) * cp);
+    const shoulder = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).multiplyScalar(.45);
+    let best = this.dist;
+    for (let t = .4; t <= this.dist; t += .22) {
+      const point = pivot.clone().addScaledVector(dir, t).add(shoulder);
+      const height = this.nav.elevation(point.x, -point.z);
+      if (height === null || height + .32 > point.y) { best = Math.max(.5, t - .22); break; }
+    }
+    const target = pivot.clone().addScaledVector(dir, best).add(shoulder);
+    this.camera.position.lerp(target, Math.min(1, dt * 18));
+    const look = pivot.clone().addScaledVector(dir, -4).add(shoulder);
+    this.camera.lookAt(look);
+  }
+  cineCamera() {
+    const t = Date.now() / 1000 - this.cinema.start;
+    const shot = t < 12 ? 0 : t < 29 ? 1 : 2;
+    $("cinema").hidden = false;
+    $("cinema-text").textContent = this.tr(CINEMA_LINES[shot]) || CINEMA_LINES[shot];
+    $("cinema-progress").style.setProperty("--shot", (shot + 1) * 33 + "%");
+    if (shot !== this.cineShot) { this.cineShot = shot; this.speakBlip(shot === 0 ? 470 : 260); }
+    const positions = [
+      [0, 4.2, -8.5, 0, 1.4, 2.6],
+      [0, 2.6, 1.5, 0, 1.6, 3.6],
+      [0, 3.4, 5.2, 0, 1.3, -2.0],
+    ];
+    const [px, py, pz, lx, ly, lz] = positions[shot];
+    this.camera.position.lerp(new THREE.Vector3(px, py, pz), .06);
+    this.camera.lookAt(lx, ly, lz);
+  }
+
+  guide(key) {
+    const obj = this.state.world.objects.find(o => o.id === key || (o.dest === key && o.kind === "door"));
+    if (!obj || !this.nav) return;
+    const route = this.nav.route(this.position, [obj.x, obj.y]);
+    if (!route) { this.flash("这里暂时走不到，先回到开阔处。"); return; }
+    this.route = route; this.goal = obj.id;
+  }
+
+  frame(time) {
+    const dt = this.last ? Math.min((time - this.last) / 1000, .05) : 0;
+    this.last = time;
+    if (!this.state || $("game-screen").hidden) return;
+    if (this.holding) {
+      const held = (performance.now() - this.holdStart) / 1000;
+      $("hold-progress").firstElementChild.style.width = Math.min(100, held / 2 * 100) + "%";
+    }
+    this.updateMovement(dt);
+    this.updateCamera(dt);
+    this.updateCast();
+    this.prompt();
+    this.renderer.render(this.scene, this.camera);
+    if (this.state?.progress?.phase === "night" && (this.tickAt === undefined || time - this.tickAt > 1200)) {
+      this.tickAt = time;
+      this.action("tick", {});
+    }
+  }
+  resize() {
+    const canvas = $("scene");
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5));
+    this.renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
+    this.camera.aspect = Math.max(.3, canvas.clientWidth / Math.max(1, canvas.clientHeight));
+    this.camera.updateProjectionMatrix();
+  }
+
+  // ---------- UI 绑定 ----------
+  setupGameUI() {
+    const canvas = $("scene");
+    addEventListener("resize", () => this.resize());
+    this.resize();
+    addEventListener("blur", () => this.keys.clear());
+    addEventListener("keydown", event => {
+      if (event.target.tagName === "INPUT" || event.target.tagName === "TEXTAREA" || event.target.tagName === "SELECT") return;
+      const b = this.bindings();
+      if (["KeyW","KeyA","KeyS","KeyD","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(event.code)) event.preventDefault();
+      if ($("game-screen").hidden) return;
+      this.keys.add(event.code);
+      if (event.repeat) return;
+      if (event.code === b.pickup) { this.interact(); this.beginHold(); }
+      if (event.code === b.talk) { const best = this.candidates()[0]; if (best?.obj.id === "nora") { $("chat-box").hidden = !$("chat-box").hidden; $("chat-input").focus(); } }
+      if (event.code === b.tasks) this.togglePanel("task-panel");
+      if (event.code === b.map) this.togglePanel("map-panel");
+      if (event.code === b.settings) this.togglePanel("settings-panel");
+      if (event.code === b.hide) { const spot = this.state.world.objects.find(o => o.id.startsWith("hide")); if (spot && Math.hypot(spot.x - this.position[0], spot.y - this.position[1]) < REACH) this.action("interact", {target:spot.id}); else if (this.state.progress.hiding) this.action("unhide", {}); }
+      if (event.code === "Escape") { this.route = []; this.goal = null; document.exitPointerLock?.(); }
+      const slot = BIND_ORDER.find(id => b[id] === event.code);
+      if (slot?.startsWith("slot")) { const item = Object.keys(this.state.progress.inventory || {})[Number(slot.slice(4)) - 1]; if (item) this.useSlot(item); }
+    });
+    addEventListener("keyup", event => {
+      this.keys.delete(event.code);
+      if (event.code === this.bindings().pickup) this.endHold();
+    });
+    canvas.addEventListener("click", () => {
+      if (document.pointerLockElement !== canvas && !this.busy) canvas.requestPointerLock?.();
+    });
+    addEventListener("mousemove", event => {
+      if (document.pointerLockElement === canvas) this.look(event.movementX, event.movementY);
+    });
+    let drag = null;
+    canvas.addEventListener("pointerdown", event => {
+      if (document.pointerLockElement === canvas) return;
+      drag = {x:event.clientX, y:event.clientY, yaw:this.yaw, pitch:this.pitch, moved:false};
+    });
+    canvas.addEventListener("pointermove", event => {
+      if (!drag) return;
+      const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+      this.yaw = drag.yaw - dx * .006;
+      this.pitch = clamp(drag.pitch + dy * .004, .04, 1.25);
+    });
+    canvas.addEventListener("pointerup", event => {
+      if (drag && !drag.moved) {
+        const rect = canvas.getBoundingClientRect();
+        const pointer = new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2);
+        this.raycaster.setFromCamera(pointer, this.camera);
+        for (const [id, marker] of this.markers) {
+          const hits = this.raycaster.intersectObject(marker.group, true);
+          if (hits.length) {
+            const route = this.nav.route(this.position, [marker.obj.x, marker.obj.y]);
+            if (route) { this.route = route; this.goal = id; }
+            return;
+          }
+        }
+      }
+      drag = null;
+    });
+    canvas.addEventListener("wheel", event => {
+      event.preventDefault();
+      this.dist = clamp(this.dist * Math.exp(event.deltaY * .001), 1.6, 9);
+    }, {passive:false});
+    $("interact").onclick = () => this.interact();
+    $("drop-item").onclick = () => this.action("drop", {});
+    $("close-dialogue").onclick = () => { $("dialogue").hidden = true; };
+    $("task-toggle").onclick = () => { $("task-details").hidden = !$("task-details").hidden; };
+    $("close-map").onclick = () => { $("map-panel").hidden = true; };
+    $("close-settings").onclick = () => { $("settings-panel").hidden = true; };
+    $("save-journal").onclick = () => this.action("journal", {text:$("journal").value});
+    $("journal").addEventListener("input", () => {
+      this.journalDirty = true;
+      clearTimeout(this.journalTimer);
+      this.journalTimer = setTimeout(() => { this.journalDirty = false; this.action("journal", {text:$("journal").value}); }, 1200);
+    });
+    $("chat-form").onsubmit = async event => {
+      event.preventDefault();
+      const text = $("chat-input").value.trim();
+      if (!text) return;
+      $("chat-input").value = "";
+      await this.action("chat", {text});
+    };
+    document.querySelectorAll(".topics button").forEach(button => {
+      button.onclick = () => this.action("chat", {text:button.dataset.topic});
+    });
+    $("game-sound").onclick = () => this.setSound(!this.musicOn);
+    $("restart").onclick = () => this.action("restart", {});
+    $("logout").onclick = async () => { await this.api.request("logout", {}); location.reload(); };
+    $("change-mode").onclick = () => this.showMode();
+    this.setupSettings();
+    this.renderMap();
+  }
+  look(dx, dy) {
+    this.yaw -= dx * .0026;
+    this.pitch = clamp(this.pitch + dy * .0022, .04, 1.25);
+  }
+  togglePanel(id) {
+    const panel = $(id);
+    panel.hidden = !panel.hidden;
+    if (id === "settings-panel" && !panel.hidden) this.renderSettings();
+    if (id === "map-panel" && !panel.hidden) this.renderMap();
+    if (!panel.hidden) document.exitPointerLock?.();
+  }
+  renderMap() {
+    const board = $("map-board");
+    board.replaceChildren();
+    const here = document.createElement("button");
+    here.type = "button";
+    here.className = "here";
+    here.textContent = "◈ " + (this.state?.world?.scenes?.[this.state.progress.scene]?.name || "");
+    board.append(here);
+    for (const obj of this.state?.world?.objects || []) {
+      if (obj.kind !== "door") continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "→ " + (this.tr(obj.label) || obj.label);
+      button.onclick = () => { this.guide(obj.id); $("map-panel").hidden = true; };
+      board.append(button);
+    }
+    if (this.state?.world?.nora_scene && this.state.progress.scene === "town") {
+      const info = document.createElement("p");
+      info.className = "muted";
+      info.textContent = this.fill("ui.nora-at", {place:this.t("place." + this.state.world.nora_scene) || this.state.world.nora_scene});
+      board.append(info);
+    }
+  }
+  setupSettings() {
+    document.querySelectorAll("#setting-tabs button").forEach(button => {
+      button.onclick = () => {
+        document.querySelectorAll("#setting-tabs button").forEach(b => b.classList.toggle("active", b === button));
+        for (const pane of ["pane-sound", "pane-picture", "pane-controls"]) $(pane).hidden = pane !== "pane-" + button.dataset.tab;
+      };
+    });
+    $("music-options").onclick = event => {
+      const button = event.target.closest("[data-music]");
+      if (!button) return;
+      this.prefs.music = button.dataset.music;
+      this.savePrefs(); this.updateMusic(); this.renderSettings();
+    };
+    $("lang-options").onclick = event => {
+      const button = event.target.closest("[data-lang]");
+      if (!button) return;
+      this.prefs.lang = button.dataset.lang;
+      this.savePrefs(); this.applyI18n(); this.applyState(this.state, true); this.renderSettings(); this.renderMap();
+    };
+    $("cam-options").onclick = event => {
+      const button = event.target.closest("[data-cam]");
+      if (!button) return;
+      this.prefs.cam = button.dataset.cam;
+      this.dist = {near:2.4, mid:3.6, far:5.2}[this.prefs.cam];
+      this.savePrefs(); this.renderSettings();
+    };
+    const setVolume = value => {
+      this.prefs.volume = clamp(Math.round(value * 100) / 100, 0, 1);
+      this.savePrefs();
+      if (this.musicAudio) this.musicAudio.volume = this.prefs.volume * .8;
+      $("volume").value = Math.round(this.prefs.volume * 100);
+      $("volume-label").textContent = Math.round(this.prefs.volume * 100) + "%";
+    };
+    $("volume").oninput = event => setVolume(event.target.value / 100);
+    $("vol-down").onclick = () => setVolume(this.prefs.volume - .1);
+    $("vol-up").onclick = () => setVolume(this.prefs.volume + .1);
+    $("bind-reset").onclick = () => { this.prefs.binds = {}; this.savePrefs(); this.renderSettings(); };
+    $("alias-form").onsubmit = async event => {
+      event.preventDefault();
+      $("alias-error").textContent = "";
+      try { const state = await this.api.request("action", {action:"alias", text:$("alias-input").value, revision:this.state.revision});
+        $("alias-dialog").close(); this.applyState(state);
+      } catch (error) { $("alias-error").textContent = this.tr(error.message); }
+    };
+    document.addEventListener("keydown", event => {
+      if (!this.bindingFor) return;
+      event.preventDefault();
+      if (BIND_CODE.test(event.code)) {
+        this.prefs.binds[this.bindingFor] = event.code;
+        this.savePrefs();
+      }
+      this.bindingFor = null;
+      this.renderSettings();
+    }, true);
+  }
+  renderSettings() {
+    document.querySelectorAll("#music-options button").forEach(b => b.classList.toggle("active", b.dataset.music === this.prefs.music));
+    document.querySelectorAll("#lang-options button").forEach(b => b.classList.toggle("active", b.dataset.lang === this.prefs.lang));
+    document.querySelectorAll("#cam-options button").forEach(b => b.classList.toggle("active", b.dataset.cam === this.prefs.cam));
+    $("volume").value = Math.round(this.prefs.volume * 100);
+    $("volume-label").textContent = Math.round(this.prefs.volume * 100) + "%";
+    const board = $("bind-list");
+    board.replaceChildren();
+    const labels = {up:"前进",down:"后退",left:"左移",right:"右移",sprint:"加速",pickup:"互动",talk:"对话",tasks:"任务",map:"地图",settings:"设置",hide:"躲藏",slot1:"物品1",slot2:"物品2",slot3:"物品3",slot4:"物品4",slot5:"物品5",slot6:"物品6"};
+    for (const id of BIND_ORDER) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.innerHTML = `${labels[id]} <b>${this.keyLabel(this.bindings()[id])}</b>`;
+      row.onclick = () => { this.bindingFor = id; row.innerHTML = labels[id] + " <b>按新键…</b>"; };
+      board.append(row);
+    }
+  }
+  keyLabel(code) {
+    if (!code) return "";
+    if (code.startsWith("Key")) return code.slice(3);
+    if (code.startsWith("Digit")) return code.slice(5);
+    if (code.startsWith("Shift")) return "Shift";
+    if (code === "Space") return "Space";
+    return code;
+  }
+  applyPrefs() {
+    this.dist = {near:2.4, mid:3.6, far:5.2}[this.prefs.cam] || 3.6;
+    $("volume").value = Math.round(this.prefs.volume * 100);
+    $("volume-label").textContent = Math.round(this.prefs.volume * 100) + "%";
+  }
+}
+
+try {
+  const app = new App();
+} catch (error) {
+  console.error(error);
+  window.__bootError = error && error.stack ? error.stack : String(error);
+  $("loading-title").textContent = "当前浏览器无法启动 3D 场景";
+  $("loading-message").textContent = "请在支持 WebGL 2 的桌面浏览器中打开。";
+  $("progress").hidden = true;
+}

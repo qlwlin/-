@@ -1,0 +1,119 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, "Microsoft YaHei", sans-serif;
+  color: #fff3d6;
+  background: #252f2a;
+  --paper: #f2e6cd;
+  --ink: #2e362f;
+  --gold: #e4c68e;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; overscroll-behavior: none; }
+[hidden] { display: none !important; }
+button { font: inherit; cursor: pointer; }
+button:focus-visible { outline: 2px solid #ffe6aa; outline-offset: 4px; }
+.world, #view { position: fixed; inset: 0; width: 100%; height: 100%; }
+#view { display: block; touch-action: none; }
+body[data-loading="true"] #view { cursor: wait; }
+.top {
+  position: absolute;
+  inset: max(18px, env(safe-area-inset-top)) 24px auto;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  pointer-events: none;
+}
+.heading { text-shadow: 0 2px 12px #101810, 0 1px 2px #142119; }
+.heading h1 {
+  margin: 0;
+  font: 600 clamp(1.45rem, 3.4vw, 2.4rem)/1.16 Georgia, "Songti SC", SimSun, serif;
+  letter-spacing: .04em;
+}
+.heading p { font-size: .83rem; margin: 7px 0 0; color: #f4e2b9; }
+.tools { display: flex; flex-wrap: wrap; gap: 7px; justify-content: flex-end; pointer-events: auto; }
+.tools button, .controls, .status {
+  border: 1px solid #f5dfb04a;
+  color: #ffedcd;
+  background: #222d27e8;
+  border-radius: 7px;
+}
+.tools button { padding: 8px 13px; font-size: .77rem; }
+.tools button:hover, .tools button[aria-pressed="true"] { background: #445548; }
+.places {
+  position: absolute;
+  right: 24px;
+  top: 84px;
+  width: min(205px, 48vw);
+  padding: 8px;
+  border: 1px solid #f5dfb049;
+  border-radius: 9px;
+  box-shadow: 0 4px 24px #07160d44;
+  background: #24332aed;
+}
+#places-title, #destinations button {
+  width: 100%;
+  padding: 8px 10px;
+  color: inherit;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  border-radius: 4px;
+  font-size: .79rem;
+}
+#places-title { color: var(--gold); font-weight: 650; }
+#places-title::after { content: "⌄"; float: right; }
+#places-title[aria-expanded="false"]::after { content: "›"; }
+#destinations { border-top: 1px solid #f5dfb038; }
+#destinations button { display: block; }
+#destinations button:hover, #destinations button[aria-current="true"] { background: #6d77615c; }
+.bottom {
+  position: absolute;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 20px);
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.controls, .status { margin: 0; padding: 7px 13px; font-size: .72rem; text-align: center; }
+.status:empty { display: none; }
+.interact, #retry {
+  padding: 9px 17px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--gold);
+  border-radius: 6px;
+  box-shadow: 0 2px 11px #131c14a0;
+  pointer-events: auto;
+}
+.interact:hover, #retry:hover { background: #fff5db; }
+.loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #17251ce9;
+}
+.load-card {
+  width: min(360px, calc(100vw - 34px));
+  border: 1px solid #f0d7a55c;
+  padding: 25px;
+  border-radius: 12px;
+  background: #304239;
+  box-shadow: 0 15px 52px #101a1480;
+}
+.load-card h2 { margin: 0 0 14px; font-size: 1.15rem; font-weight: 550; }
+.load-card progress { width: 100%; height: 7px; accent-color: var(--gold); }
+.load-card p { min-height: 20px; font-size: .84rem; line-height: 1.5; }
+.load-card p:empty { display: none; }
+@media (max-width: 630px) {
+  .top { left: 12px; right: 12px; }
+  .places { top: 82px; right: 12px; width: 145px; }
+  .tools button { padding: 7px 8px; }
+  .controls { padding: 6px 7px; }
+}

@@ -1,0 +1,45 @@
+{
+  "asset": "characters.glb",
+  "cast": {
+    "santa": {
+      "height": 1.67,
+      "triangles": 1168
+    },
+    "nora": {
+      "height": 1.215,
+      "triangles": 810
+    },
+    "finn": {
+      "height": 1.498,
+      "triangles": 710
+    },
+    "rose": {
+      "height": 1.406,
+      "triangles": 904
+    },
+    "hank": {
+      "height": 1.61,
+      "triangles": 782
+    },
+    "ada": {
+      "height": 1.435,
+      "triangles": 864
+    },
+    "gwen": {
+      "height": 1.415,
+      "triangles": 702
+    },
+    "pip": {
+      "height": 1.29,
+      "triangles": 698
+    },
+    "archie": {
+      "height": 1.06,
+      "triangles": 582
+    },
+    "didi": {
+      "height": 0.88,
+      "triangles": 584
+    }
+  }
+}

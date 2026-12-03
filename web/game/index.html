@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#26322d">
+  <title>苹果镇的圣诞夜 · 木偶戏 3D</title>
+  <link rel="stylesheet" href="/game/style.css">
+</head>
+<body data-loading="true">
+  <main>
+    <!-- 登录 -->
+    <section id="entry" class="screen entry" hidden>
+      <div class="shade"></div>
+      <header class="top-line"><span class="wordmark">APPLE TOWN <b>苹果镇</b></span><span data-i18n="ui.header-note">一段小镇的圣诞故事 · 01</span></header>
+      <div class="story">
+        <p class="eyebrow" data-i18n="ui.story-kicker">A SMALL STAGE. A LITTLE CHRISTMAS.</p>
+        <h1 data-i18n-html="ui.story-title">故事已经写好，<br>就差一座<span>小舞台。</span></h1>
+        <p data-i18n-html="ui.story-body">戴上旧墨镜，做一天新邻居。<br>把一场木偶戏，悄悄留给圣诞早晨。</p>
+        <p class="foot"><span data-i18n="ui.story-name">圣诞老人的木偶戏</span><span data-i18n="ui.controls-hint">WASD 移动 · 鼠标转动镜头 · E 互动</span></p>
+      </div>
+      <article class="card auth">
+        <span class="stamp" data-i18n-html="ui.stamp">冬日<br>通行证</span>
+        <h2 id="auth-title" data-i18n="auth.title">欢迎回到苹果镇</h2>
+        <p class="muted" id="auth-subtitle" data-i18n="auth.subtitle">登录，让故事接着上一页。</p>
+        <div class="tabs"><button id="login-tab" class="active" type="button" data-i18n="auth.login">登录</button><button id="register-tab" type="button" data-i18n="auth.register">创建账号</button></div>
+        <form id="auth-form">
+          <label for="username" data-i18n="auth.user">账号</label>
+          <input id="username" autocomplete="username" minlength="3" maxlength="24" data-i18n-placeholder="auth.user-ph" placeholder="你的冬日通行证" required>
+          <label for="password"><span data-i18n="auth.pass">密码</span> <small data-i18n="auth.pass-hint">至少 8 位</small></label>
+          <div class="password-wrap"><input id="password" type="password" autocomplete="current-password" minlength="8" maxlength="128" required><button id="toggle-password" type="button" data-i18n="auth.show">显示</button></div>
+          <div id="confirm-wrap" hidden><label for="confirm" data-i18n="auth.confirm">确认密码</label><input id="confirm" type="password" autocomplete="new-password" minlength="8" maxlength="128"></div>
+          <p id="auth-error" class="error" role="alert"></p>
+          <button id="auth-submit" class="primary full" type="submit" data-i18n="auth.submit">登录，继续故事 →</button>
+        </form>
+        <p class="privacy" data-i18n="ui.privacy">◇ 账号与三个挂画存档，保存在这台电脑。</p>
+      </article>
+    </section>
+
+    <!-- 模式选择 -->
+    <section id="mode-screen" class="screen mode" hidden>
+      <div class="shade"></div>
+      <h1 data-i18n="mode.title">让诺拉开口说她的故事。</h1>
+      <p id="welcome" class="muted"></p>
+      <div class="mode-grid">
+        <article class="card"><h2 data-i18n="mode.api-title">接入自己的 API</h2><p data-i18n="mode.api-body">与九岁的诺拉自由聊聊。她只知道自己的练习本、故事和朋友。</p><button id="choose-api" class="primary full" data-i18n="mode.api-btn">配置并验证连接 →</button><small data-i18n="mode.api-note">对话发送到你填写的服务，可能产生费用。</small></article>
+        <article class="card"><h2 data-i18n="mode.off-title">离线走进小镇</h2><p data-i18n="mode.off-body">诺拉用预设对白回应。所有制作、夜潜和演出都能完整进行。</p><button id="choose-offline" class="secondary full" data-i18n="mode.off-btn">离线出发 →</button><small data-i18n="mode.off-note">随时可以回来切换对话方式。</small></article>
+      </div>
+      <p id="mode-error" class="error" role="alert"></p>
+      <button id="resume" type="button" data-i18n="mode.resume">沿用上次模式 →</button>
+      <button id="mode-logout" type="button" data-i18n="mode.logout">退出账号</button>
+    </section>
+
+    <!-- 3D 游戏 -->
+    <section id="game-screen" class="screen game" hidden>
+      <canvas id="scene"></canvas>
+      <header class="hud-top">
+        <div class="where"><span class="kicker">APPLE TOWN / 3D</span><strong id="location">苹果镇</strong><span id="phase-name"></span></div>
+        <nav class="hud-menu">
+          <button id="open-map" type="button" data-i18n="ui.map-btn">地图 M</button>
+          <button id="open-tasks" type="button" data-i18n="ui.tasks-btn">任务 V</button>
+          <button id="open-settings" type="button" data-i18n="ui.settings-btn">设置 C</button>
+          <button id="game-sound" type="button" data-i18n="ui.sound-off">♫ 声音关</button>
+          <button id="change-mode" type="button" data-i18n="ui.dialogue-settings">对话设置</button>
+          <button id="logout" type="button" data-i18n="ui.logout">退出</button>
+        </nav>
+      </header>
+      <p id="hint" class="hint">点击画面锁定鼠标 · WASD 移动 · Shift 加速 · E 互动 · F 对话 · V 任务 · M 地图 · C 设置 · H 躲藏 · Esc 释放鼠标</p>
+      <button id="interact" class="interact" hidden></button>
+      <div id="hold-progress" class="hold" hidden><span></span></div>
+      <div id="hotbar" class="hotbar" data-i18n-aria="ui.hotbar" aria-label="六格快捷栏"></div>
+      <div id="carry-status" class="carry" hidden><span id="carry-label"></span><button id="drop-item" type="button" data-i18n="ui.drop">放下</button></div>
+      <div id="dialogue" class="dialogue"><span id="portrait" class="portrait">✦</span><div><strong id="speaker">旁白</strong><p id="dialogue-text"></p></div><button id="close-dialogue" type="button" data-i18n-aria="ui.hide-line" aria-label="收起对话">×</button></div>
+      <aside id="task-panel" class="panel tasks" hidden>
+        <button id="task-toggle" type="button"><span data-i18n="ui.tasks">圣诞清单</span><small>V · 关闭</small></button>
+        <p id="current-goal"></p>
+        <div id="task-details"><div id="task-list"></div><h3 data-i18n="ui.clues">摘录的线索</h3><div id="clue-list"></div>
+        <label for="journal" data-i18n="ui.notes">自己的笔记</label><textarea id="journal" maxlength="2000" rows="3"></textarea>
+        <button id="save-journal" type="button" data-i18n="ui.save-notes">保存笔记</button><p id="nora-location"></p></div>
+      </aside>
+      <aside id="map-panel" class="panel map" hidden>
+        <div class="panel-head"><h2 data-i18n="map.title">苹果镇</h2><button id="close-map" type="button" data-i18n-aria="ui.close" aria-label="关闭">×</button></div>
+        <p class="muted" data-i18n="map.note-3d">选择去处，会自动走到门口。</p>
+        <div id="map-board"></div>
+      </aside>
+      <aside id="settings-panel" class="panel settings" hidden>
+        <div class="panel-head"><h2 data-i18n="set.title">设置</h2><button id="close-settings" type="button" data-i18n-aria="ui.close" aria-label="关闭">×</button></div>
+        <div class="tabs" id="setting-tabs"><button type="button" data-tab="sound" class="active" data-i18n="set.tab.sound">声音</button><button type="button" data-tab="picture" data-i18n="set.tab.picture">画面</button><button type="button" data-tab="controls" data-i18n="set.tab.controls">操作</button></div>
+        <div id="pane-sound">
+          <h3 data-i18n="set.music">音乐</h3>
+          <div class="row" id="music-options">
+            <button type="button" data-music="auto" data-i18n="set.music.auto">跟随时间</button>
+            <button type="button" data-music="day" data-i18n="set.music.day">白日</button>
+            <button type="button" data-music="hearth" data-i18n="set.music.hearth">炉边</button>
+            <button type="button" data-music="night" data-i18n="set.music.night">雪夜</button>
+            <button type="button" data-music="show" data-i18n="set.music.show">木偶戏</button>
+            <button type="button" data-music="quiet" data-i18n="set.music.quiet">安静</button>
+          </div>
+          <h3 data-i18n="set.volume">音量</h3>
+          <div class="row"><button id="vol-down" type="button" aria-label="减小音量">－</button><input id="volume" type="range" min="0" max="100" value="70" aria-label="音量"><button id="vol-up" type="button" aria-label="增大音量">＋</button><span id="volume-label">70%</span></div>
+        </div>
+        <div id="pane-picture" hidden>
+          <h3 data-i18n="set.lang">语言</h3>
+          <div class="row" id="lang-options"><button type="button" data-lang="zh">中文</button><button type="button" data-lang="en">English</button></div>
+          <h3 data-i18n="set.clarity">视角距离</h3>
+          <div class="row" id="cam-options"><button type="button" data-cam="near">近</button><button type="button" data-cam="mid">中</button><button type="button" data-cam="far">远</button></div>
+        </div>
+        <div id="pane-controls" hidden>
+          <h3 data-i18n="set.controls">键位</h3>
+          <p class="muted" data-i18n="set.bind.note">点一下按键，再按键盘上的新键。一开始仍是原来的操作。</p>
+          <div id="bind-list"></div><button id="bind-reset" type="button" data-i18n="set.bind.reset">恢复最初操作</button>
+        </div>
+        <p class="muted" data-i18n="set.nora">诺拉的自由对话沿用模型的语言。离线时她说预设台词。</p>
+      </aside>
+      <div id="chat-box" class="panel chat" hidden>
+        <div id="chat-log"></div>
+        <p class="muted" data-i18n="chat.keep">她还在。可以接着问。</p>
+        <div class="topics">
+          <button type="button" data-topic="你的故事" data-i18n="topic.story">你的故事</button>
+          <button type="button" data-topic="舞台" data-i18n="topic.stage">舞台</button>
+          <button type="button" data-topic="今天做什么" data-i18n="topic.today">今天做什么</button>
+          <button type="button" data-topic="再见" data-i18n="topic.bye">再见</button>
+        </div>
+        <form id="chat-form"><input id="chat-input" maxlength="500" data-i18n-placeholder="chat.placeholder" placeholder="和诺拉说点什么…" required><button type="submit" data-i18n="chat.send">说话</button></form>
+      </div>
+      <p id="game-error" class="error" role="alert"></p>
+      <span id="save-status" class="save-status"></span>
+      <button id="restart" class="restart" type="button" hidden data-i18n="ui.restart">重新开始</button>
+      <div id="cinema" class="cinema" hidden><p id="cinema-text"></p><span id="cinema-progress"></span></div>
+      <div id="night-vignette" class="night-vignette" hidden></div>
+    </section>
+  </main>
+
+  <!-- 对话框 -->
+  <dialog id="api-dialog" class="card"><button id="close-api" type="button" class="dialog-close" data-i18n-aria="ui.close" aria-label="关闭">×</button>
+    <h2 data-i18n="api.title">接入你的模型</h2>
+    <form id="api-form">
+      <label for="api-provider" data-i18n="api.provider">接口</label>
+      <select id="api-provider"><option value="auto" data-i18n="api.provider.auto">自动识别</option><option value="openai" data-i18n="api.provider.openai">OpenAI 兼容</option><option value="anthropic" data-i18n="api.provider.anthropic">Anthropic</option><option value="gemini" data-i18n="api.provider.gemini">Gemini</option><option value="ollama" data-i18n="api.provider.ollama">Ollama / 本地</option></select>
+      <label for="base-url" data-i18n="api.url">接口地址</label><input id="base-url" data-i18n-placeholder="api.url-ph" placeholder="https://api.example.com/v1" required>
+      <label for="model" data-i18n="api.model">模型名称</label><input id="model" required>
+      <label for="api-key" data-i18n="api.key">API 密钥</label><input id="api-key" type="password" autocomplete="off" data-i18n-placeholder="api.key-ph" placeholder="本地或局域网模型可以留空">
+      <p class="muted" data-i18n="api.note">密钥由 Windows 加密保存。只把与诺拉的对话交给这个服务。</p>
+      <p id="api-error" class="error" role="alert"></p>
+      <button id="activate-api" class="primary full" type="submit" data-i18n="api.submit">验证并激活 →</button>
+    </form>
+  </dialog>
+  <dialog id="alias-dialog" class="card">
+    <h2 data-i18n="alias.title">今天，你叫什么？</h2>
+    <p data-i18n="alias.body">居民只会把你当成新邻居。</p>
+    <form id="alias-form"><input id="alias-input" maxlength="20" data-i18n-placeholder="alias.placeholder" placeholder="填写白天的化名" required><p id="alias-error" class="error"></p><button class="primary full" type="submit" data-i18n="alias.submit">从树屋醒来 →</button></form>
+  </dialog>
+  <dialog id="choice-dialog" class="card"><button id="close-choice" type="button" class="dialog-close">×</button><h2 id="choice-title"></h2><div id="choice-options"></div><p id="choice-error" class="error" role="alert"></p></dialog>
+  <dialog id="save-dialog" class="card"><h2 id="save-title"></h2><div id="save-options"></div><p id="save-error" class="error" role="alert"></p></dialog>
+  <dialog id="warning-dialog" class="card warning"><h2 data-i18n="warn.title">差点被发现了</h2><p data-i18n="warn.body">“刚才好像有声音……大概是风。”</p><button id="warning-ok" class="primary full" type="button" data-i18n="ui.ok">好</button></dialog>
+
+  <div id="loading" class="loading"><div class="loading-card"><h2 id="loading-title">正在载入苹果镇</h2><progress id="progress"></progress><p id="loading-message"></p><button id="retry" type="button" hidden>再试一次</button></div></div>
+
+  <script src="/game/i18n.js" defer></script>
+  <script type="module" src="/game/main.js"></script>
+</body>
+</html>

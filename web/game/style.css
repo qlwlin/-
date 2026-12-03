@@ -1,0 +1,136 @@
+@charset "UTF-8";
+:root{--paper:#e0d5b9;--paper2:#efe6cf;--ink:#41403a;--muted:#7d735d;--wine:#8c4c42;--wine2:#99554a;--forest:#3c6b57;--line:#b4a986;--dark:#1d2926}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--dark);color:var(--ink);font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;overflow:hidden}
+main{height:100%}
+.screen{position:fixed;inset:0;display:grid}
+button{font:inherit;cursor:pointer;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:3px;padding:6px 14px}
+button:hover{background:var(--paper2)}
+button.primary{background:var(--wine);border-color:#6f3a32;color:#f4ead6}
+button.primary:hover{background:var(--wine2)}
+button.secondary{background:#3f5a4d;color:#eee6d0;border-color:#2d4238}
+button.full{width:100%}
+.error{color:#8c3232;font-size:12px;min-height:18px}
+.muted{color:var(--muted);font-size:12px}
+h1,h2,h3{font-weight:600;margin:.4em 0}
+.card{position:relative;background:var(--paper);box-shadow:8px 8px 0 #17211f55;border-top:4px solid var(--wine);padding:26px 30px;max-width:520px}
+/* 登录 */
+.entry{grid-template-columns:1fr 400px;align-items:center;gap:6vw;padding:9vh 7vw;background:#1c242c url("/game/login-town.jpg") center 42%/cover no-repeat}
+.entry .shade{position:absolute;inset:0;background:linear-gradient(105deg,rgba(32,20,16,.78),rgba(42,26,18,.36) 48%,rgba(24,16,14,.62)),linear-gradient(to top,rgba(22,14,12,.4),transparent 30%);pointer-events:none}
+.entry .top-line{position:absolute;top:26px;left:7vw;right:7vw;display:flex;justify-content:space-between;color:#cfc6ab;font-size:10px;letter-spacing:2px}
+.wordmark{color:#ede1bf;letter-spacing:4px;font-size:19px}.wordmark b{font-size:11px;margin-left:10px;letter-spacing:2px}
+.story{position:relative;color:#f3e6cc;max-width:640px;text-shadow:0 2px 16px rgba(28,16,10,.9),1px 1px 0 rgba(28,16,10,.55)}
+.story .eyebrow{color:#c9b28a;font-size:10px;letter-spacing:2px}
+.story h1{font-family:"SimSun",serif;font-weight:500;font-size:clamp(30px,3.4vw,54px);line-height:1.5;letter-spacing:3px;margin:18px 0}
+.story h1 span{color:#d4a16c}
+.story p{line-height:2;color:#d8ceb5;font-size:14px}
+.story .foot{display:flex;gap:26px;border-top:1px solid #b9b49850;padding-top:14px;margin-top:26px;font-size:11px;color:#bcbba7}
+.auth{justify-self:end;align-self:center}
+.auth .tabs{display:flex;gap:6px;margin:12px 0}
+.auth .tabs button{flex:1}.auth .tabs .active{background:var(--wine);color:#f2e8d4;border-color:#6f3a32}
+.auth label{display:block;margin:10px 0 4px;font-size:13px}
+.auth input{width:100%;padding:9px;border:1px solid var(--line);background:#f4ecd8;font:inherit}
+.password-wrap{display:flex}.password-wrap input{flex:1;border-right:0}.password-wrap button{border:0;background:transparent;color:#7d735d}
+.stamp{position:absolute;right:24px;top:18px;width:52px;height:52px;border:2px solid #99554a;color:#99554a;display:grid;place-content:center;text-align:center;transform:rotate(12deg);font-size:11px;letter-spacing:2px}
+.privacy{font-size:10px;color:#7f7762;margin:14px 0 0}
+@media(max-width:900px){.entry{grid-template-columns:1fr;padding:12vh 6vw}.auth{justify-self:center}}
+/* 模式 */
+.mode{place-content:center;justify-items:center;gap:14px;background:#1c242c url("/game/login-town.jpg") center 36%/cover no-repeat;color:#f3e6cc;text-align:center;padding:20px}
+.mode .shade{position:absolute;inset:0;background:linear-gradient(180deg,rgba(32,20,16,.74),rgba(40,24,18,.5) 42%,rgba(24,16,14,.72));pointer-events:none}
+.mode > :not(.shade){position:relative}
+.mode h1{font-family:"SimSun",serif;font-weight:500;letter-spacing:3px}
+.mode-grid{display:grid;grid-template-columns:repeat(2,minmax(260px,340px));gap:18px;text-align:left}
+.mode-grid h2{color:#3b3a32}.mode-grid small{display:block;margin-top:8px;color:#7f7762;font-size:11px}
+.mode button{margin-top:6px}
+#resume{background:rgba(244,236,216,.9);color:#5c4636;border-color:#b4a986}
+#mode-logout{background:rgba(36,22,16,.42);border:0;color:#f6ead4;font-size:12px;text-decoration:underline;padding:4px 10px;border-radius:3px}
+@media(max-width:700px){.mode-grid{grid-template-columns:1fr}}
+/* 3D 游戏 */
+.game{display:block}
+#scene{position:absolute;inset:0;width:100%;height:100%;display:block;outline:none}
+.hud-top{position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:flex-start;padding:14px 18px;pointer-events:none}
+.hud-top>*{pointer-events:auto}
+.where{color:#f2ecd8;text-shadow:1px 1px 0 #16211d;background:#1c2824bb;padding:8px 14px;border-left:3px solid var(--wine)}
+.where .kicker{display:block;font-size:9px;letter-spacing:2px;color:#c9b28a}
+.where strong{font-size:17px;letter-spacing:2px;font-family:"SimSun",serif}
+.where span:last-child{display:block;font-size:11px;color:#d8ceb5}
+.hud-menu{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.hud-menu button{font-size:11px;padding:6px 10px;background:#252f2ac0;color:#d7cdb1;border-color:#7f8068}
+.hint{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);color:#cfc7ac;background:#1c2824a0;font-size:11px;padding:4px 14px;border-radius:12px;white-space:nowrap;pointer-events:none}
+.interact{position:absolute;bottom:52px;left:50%;transform:translateX(-50%);background:#e0d5b9;color:#41403a;border:2px solid #8c4c42;font-size:14px;padding:8px 22px;box-shadow:4px 4px 0 #17211f88}
+.hold{position:absolute;bottom:40px;left:50%;transform:translateX(-50%);width:180px;height:8px;background:#1c2824cc;border:1px solid #b4a986}
+.hold span{display:block;height:100%;width:0;background:var(--wine)}
+.hotbar{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:6px}
+.hotbar button{width:52px;height:52px;padding:4px;font-size:10px;background:#e0d5b9d9;color:#41403a;position:relative;display:grid;place-content:center;gap:0}
+.hotbar button.active{outline:2px solid #f2e8d4}
+.hotbar button i{font-style:normal;font-size:19px;display:block}
+.hotbar button em{font-style:normal;font-size:9px;display:block;white-space:nowrap;overflow:hidden}
+.hotbar .num{position:absolute;top:1px;left:4px;font-size:8px;color:#7d735d}
+.carry{position:absolute;bottom:76px;right:18px;background:#e0d5b9;padding:6px 10px;font-size:12px;display:flex;gap:8px;align-items:center}
+.carry button{padding:2px 8px;font-size:11px}
+.dialogue{position:absolute;bottom:86px;left:50%;transform:translateX(-50%);display:flex;gap:12px;align-items:center;background:#efe6cf;border-top:3px solid var(--wine);box-shadow:5px 5px 0 #17211f66;padding:12px 18px;max-width:min(640px,86vw);min-width:300px}
+.dialogue[hidden]{display:none}
+.portrait{width:44px;height:44px;border-radius:50%;background:var(--forest);color:#f2ead2;display:grid;place-content:center;font-size:20px;flex:none}
+.dialogue strong{display:block;font-size:13px;color:var(--wine)}
+.dialogue p{margin:2px 0 0;font-size:14px;max-height:96px;overflow:auto}
+#close-dialogue{border:0;background:transparent;font-size:16px;color:#7d735d;margin-left:auto}
+/* 面板 */
+.panel{position:absolute;background:var(--paper);box-shadow:7px 7px 0 #17211f66;border-top:3px solid var(--wine);padding:16px 18px;max-height:72vh;overflow:auto}
+.panel-head{display:flex;justify-content:space-between;align-items:center}
+.panel-head button{border:0;background:transparent;font-size:16px}
+.tasks{top:70px;right:16px;width:330px}
+.tasks button#task-toggle{border:0;background:transparent;display:flex;justify-content:space-between;width:100%;font-weight:600;color:var(--wine)}
+#current-goal{background:var(--paper2);padding:8px 10px;border-left:3px solid var(--forest);font-size:13px;margin:10px 0}
+#task-list div{font-size:12px;padding:4px 0;border-bottom:1px dashed var(--line)}
+#task-list .done{color:#7d735d;text-decoration:line-through}
+#clue-list div{font-size:12px;color:#4a5c50;padding:3px 0}
+#journal{width:100%;font:inherit;padding:6px;border:1px solid var(--line);background:#f4ecd8}
+#task-details[hidden]{display:none}
+.map{top:70px;left:16px;width:300px}
+.map .muted{font-size:11px}
+#map-board{display:grid;gap:6px;margin-top:10px}
+#map-board button{text-align:left;font-size:12px}
+#map-board .here{background:var(--forest);color:#f2ead2}
+.settings{top:70px;left:50%;transform:translateX(-50%);width:min(430px,92vw)}
+.settings .tabs{display:flex;gap:6px;margin:8px 0}
+.settings .tabs .active{background:var(--wine);color:#f2e8d4;border-color:#6f3a32}
+.settings .row{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.settings .row button.active{background:var(--forest);color:#f2ead2;border-color:#2d4238}
+.settings h3{margin:14px 0 4px;font-size:13px}
+.settings input[type=range]{width:130px}
+#bind-list{display:grid;grid-template-columns:1fr 1fr;gap:4px;font-size:12px}
+#bind-list button{padding:3px 8px;font-size:12px}
+.chat{bottom:90px;left:50%;transform:translateX(-50%);width:min(460px,90vw)}
+#chat-log{max-height:180px;overflow:auto;font-size:13px}
+#chat-log p{margin:6px 0}
+#chat-log b{color:var(--wine)}
+.chat .topics{display:flex;gap:6px;margin:8px 0;flex-wrap:wrap}
+.chat .topics button{font-size:11px;padding:4px 10px}
+#chat-form{display:flex;gap:6px}
+#chat-input{flex:1;font:inherit;padding:8px;border:1px solid var(--line);background:#f4ecd8}
+.save-status{position:absolute;bottom:14px;right:18px;color:#cfc7ac;font-size:11px;text-shadow:1px 1px 0 #16211d}
+.restart{position:absolute;bottom:14px;right:110px;background:var(--wine);color:#f2ead2;border-color:#6f3a32}
+.cinema{position:absolute;inset:0;background:#0c1210d9;display:grid;place-content:center;text-align:center;pointer-events:none}
+.cinema p{color:#f0e7cd;font-family:"SimSun",serif;font-size:19px;letter-spacing:3px;max-width:620px;line-height:2;text-shadow:2px 2px 0 #0a0f0d}
+#cinema-progress{position:absolute;bottom:40px;left:50%;transform:translateX(-50%);width:240px;height:4px;background:#f0e7cd33}
+#cinema-progress::after{content:"";display:block;height:100%;background:#d4a16c;width:var(--shot,0)}
+.night-vignette{position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 180px 60px #06090cd0}
+/* 弹窗 */
+dialog{border:0;padding:0;background:transparent;max-width:none}
+dialog::backdrop{background:#10181588}
+dialog .card{margin:0 auto;min-width:min(420px,92vw)}
+.dialog-close{position:absolute;top:8px;right:10px;border:0;background:transparent;font-size:18px;color:#7d735d}
+dialog label{display:block;margin:10px 0 4px;font-size:13px}
+dialog input,dialog select{width:100%;padding:9px;border:1px solid var(--line);background:#f4ecd8;font:inherit}
+dialog form button{margin-top:14px}
+#choice-options,#save-options{display:grid;gap:8px;margin-top:12px}
+#choice-options button,#save-options button{text-align:left}
+.warning{border-top-color:#8c3232}
+/* 加载 */
+.loading{position:fixed;inset:0;display:grid;place-content:center;background:#1d2926;z-index:40}
+.loading-card{background:var(--paper);border-top:4px solid var(--wine);padding:26px 34px;text-align:center;box-shadow:8px 8px 0 #17211f66}
+.loading-card h2{font-family:"SimSun",serif;letter-spacing:2px}
+progress{width:260px;height:10px;margin:12px 0}
+#retry{margin-top:8px}
