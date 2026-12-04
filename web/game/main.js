@@ -110,6 +110,10 @@ class App {
     this.state = null;
     this.busy = false;
     this.keys = new Set();
+    // 音乐默认开着；浏览器要求先有用户操作，所以真正出声要等第一次点击（登录按钮、开锁画面等）。
+    // 关掉过声音的账号按保存的偏好恢复成静音。
+    this.musicOn = this.prefs.sound !== false;
+    this.track = null;
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(58, 1, .08, 400);
     this.renderer = new THREE.WebGLRenderer({canvas:$("scene"), antialias:true, powerPreference:"high-performance"});
@@ -138,6 +142,14 @@ class App {
     this.currentMap = null; this.currentLevel = 0;
     this.setupGameUI();
     this.applyI18n();
+    // 浏览器的自动播放限制：页面要有一次点击或按键才允许出声。这里等第一次操作后补上音乐。
+    const unlock = () => {
+      if (this.musicOn) this.updateMusic();
+      removeEventListener("pointerdown", unlock, true);
+      removeEventListener("keydown", unlock, true);
+    };
+    addEventListener("pointerdown", unlock, true);
+    addEventListener("keydown", unlock, true);
     this.boot();
     this.renderer.setAnimationLoop(time => this.frame(time));
   }
@@ -151,7 +163,8 @@ class App {
     if (saved.binds && typeof saved.binds === "object") for (const id of BIND_ORDER) if (BIND_CODE.test(saved.binds[id])) binds[id] = saved.binds[id];
     return {lang: saved.lang === "en" ? "en" : "zh", music:["auto","day","hearth","night","show","quiet"].includes(saved.music) ? saved.music : "auto",
             volume: Number.isFinite(saved.volume) ? clamp(saved.volume, 0, 1) : .7, binds,
-            cam:["near","mid","far"].includes(saved.cam) ? saved.cam : "mid"};
+            cam:["near","mid","far"].includes(saved.cam) ? saved.cam : "mid",
+            sound: saved.sound !== false};
   }
   savePrefs() { localStorage.setItem("apple-town-settings", JSON.stringify(this.prefs)); }
   bindings() { return {...DEFAULT_BINDS, ...this.prefs.binds}; }
@@ -163,6 +176,14 @@ class App {
     document.querySelectorAll("[data-i18n-placeholder]").forEach(el => { el.placeholder = this.t(el.dataset.i18nPlaceholder); });
     document.querySelectorAll("[data-i18n-aria]").forEach(el => { el.setAttribute("aria-label", this.t(el.dataset.i18nAria)); });
     document.title = this.t("ui.title");
+    this.syncSoundLabel();
+  }
+
+  // 声音按钮的文字跟着开关状态走；换语言时也要重新刷一次。
+  syncSoundLabel() {
+    const button = $("game-sound");
+    if (!button) return;
+    button.textContent = this.musicOn ? this.t("ui.sound-on") : this.t("ui.sound-off");
   }
 
   // ---------- 登录与模式 ----------
@@ -171,8 +192,8 @@ class App {
     catch (error) { this.fatal(error.message); return; }
     this.setupAuthUI();
     if (!this.state.authenticated) { this.showEntry(); return; }
-    if (this.state.settings.mode === "pending") { this.showMode(); return; }
-    this.enterGame();
+    // 每次登录后都先问一次：接自己的 API，还是离线进小镇。
+    this.showMode();
   }
   fatal(text) { $("loading-title").textContent = "无法启动"; $("loading-message").textContent = text; $("progress").hidden = true; $("retry").hidden = false; }
   showEntry() {
@@ -196,7 +217,8 @@ class App {
       this.busy = true;
       try {
         this.state = await this.api.request(this.registering ? "register" : "login", {username, password});
-        if (this.state.settings.mode === "pending") this.showMode(); else this.enterGame();
+        // 登录成功后先问一句：接自己的 API，还是离线进小镇。
+        this.showMode();
       } catch (error) { $("auth-error").textContent = this.tr(error.message); }
       this.busy = false;
     };
@@ -215,7 +237,10 @@ class App {
     $("loading").hidden = true;
     $("entry").hidden = true; $("game-screen").hidden = true; $("mode-screen").hidden = false;
     $("welcome").textContent = this.fill("mode.welcome", {name:this.state.username});
-    $("choose-api").onclick = () => $("api-dialog").showModal();
+    $("choose-api").onclick = () => {
+      this.fillApiFields();
+      $("api-dialog").showModal();
+    };
     $("close-api").onclick = () => $("api-dialog").close();
     $("api-form").onsubmit = async event => {
       event.preventDefault();
@@ -238,19 +263,32 @@ class App {
   }
   fill(key, map) { return Object.entries(map).reduce((text, [name, value]) => text.replaceAll("{" + name + "}", value), this.t(key)); }
 
+  // 重新接模型时，把上次验证过的地址和模型名填回去，密钥出于安全不回填。
+  fillApiFields() {
+    const settings = this.state?.settings || {};
+    $("api-provider").value = settings.provider || "auto";
+    $("base-url").value = settings.base_url || "";
+    $("model").value = settings.model || "";
+    $("api-key").value = "";
+  }
+
   // ---------- 3D 启动 ----------
   async enterGame() {
     $("entry").hidden = true; $("mode-screen").hidden = true;
     $("game-screen").hidden = false;
     $("loading").hidden = false;
     $("loading-title").textContent = this.t("ui.loading");
-    this.setupGameUI();
+    // setupGameUI 已经在构造函数里绑过一次；这里再绑会让每个按键处理两遍（C 开了又关）。
+    // 画布在隐藏状态下量不出宽高，显示后要重新量一次，否则渲染尺寸会一直停 0×0。
+    this.resize();
     try {
       await this.loadWorld();
     } catch (error) { this.fatal(error.message + "（请确认 web/world 模型已导出）"); return; }
     $("loading").hidden = true;
+    this.resize();
     this.applyState(this.state, true);
     this.applyPrefs();
+    this.updateMusic();
     $("scene").focus();
   }
 
@@ -266,7 +304,10 @@ class App {
     if (this.models.has(asset)) return this.models.get(asset);
     const promise = this.loader.loadAsync("/world/" + asset, e => {
       if (showProgress && e.total) $("progress").value = clamp(e.loaded / e.total, 0, 1);
-    }).then(gltf => gltf.scene).catch(e => { this.models.delete(asset); throw e; });
+    }).then(gltf => {
+      gltf.scene.userData.animations = gltf.animations || [];
+      return gltf.scene;
+    }).catch(e => { this.models.delete(asset); throw e; });
     this.models.set(asset, promise);
     return promise;
   }
@@ -276,6 +317,8 @@ class App {
     const [town, castScene] = await Promise.all([this.getModel(townData.asset, true), this.getModel(castData.asset)]);
     this.townModel = town;
     this.castMeta = castData.cast;
+    this.castAnimations = {};
+    for (const clip of (castScene.userData.animations || [])) this.castAnimations[clip.name] = clip;
     this.cast = new Map();
     for (const id of Object.keys(castData.cast)) {
       const node = castScene.getObjectByName(id);
@@ -290,7 +333,9 @@ class App {
     this.preloadInteriors();
   }
   cloneActor(id) {
-    const actor = this.cast.get(id).clone(true);
+    const source = this.cast.get(id);
+    const actor = source.clone(true);
+    this.rebind(actor, source);
     actor.traverse(node => {
       if (!node.isMesh || !node.material) return;
       const materials = Array.isArray(node.material) ? node.material : [node.material];
@@ -304,7 +349,60 @@ class App {
     });
     const shades = actor.getObjectByName("sunglasses");
     if (shades) shades.visible = false;
+    this.attachRig(actor, id);
     return actor;
+  }
+
+  // 蒙皮的骨架不能用普通 clone：这里把克隆体的骨骼重新接回它自己的皮肤。
+  rebind(cloned, source) {
+    const sourceBones = [];
+    source.traverse(node => { if (node.isBone) sourceBones.push(node); });
+    const clonedBones = [];
+    cloned.traverse(node => { if (node.isBone) clonedBones.push(node); });
+    if (!sourceBones.length || sourceBones.length !== clonedBones.length) return;
+    const map = new Map(sourceBones.map((bone, index) => [bone, clonedBones[index]]));
+    cloned.traverse(node => {
+      if (!node.isSkinnedMesh) return;
+      const bones = node.skeleton.bones.map(bone => map.get(bone) || bone);
+      node.bind(new THREE.Skeleton(bones, node.skeleton.boneInverses), node.bindMatrix.clone());
+    });
+  }
+
+  attachRig(actor, id) {
+    let mesh = null;
+    actor.traverse(node => { if (node.isSkinnedMesh && !mesh) mesh = node; });
+    if (!mesh) return;
+    const clips = {};
+    for (const name of ["idle", "walk", "run", "talk"]) {
+      const clip = this.castAnimations?.[id + "_" + name];
+      if (clip) clips[name] = clip;
+    }
+    if (!Object.keys(clips).length) return;
+    const rig = { owner: actor, clips, mixer: new THREE.AnimationMixer(actor), actions: {}, current: null };
+    for (const [name, clip] of Object.entries(clips)) {
+      const action = rig.mixer.clipAction(clip);
+      action.enabled = true;
+      action.setEffectiveWeight(1);
+      rig.actions[name] = action;
+    }
+    actor.userData.rig = rig;
+    this.playClip(actor, "idle", 0);
+  }
+
+  playClip(owner, name, fade = .18) {
+    const rig = owner?.userData?.rig;
+    if (!rig || !rig.actions[name] || rig.current === name) return;
+    const next = rig.actions[name];
+    const previous = rig.actions[rig.current];
+    next.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+    if (previous && previous !== next) next.crossFadeFrom(previous, fade, false);
+    rig.current = name;
+  }
+
+  rigsOf(group) {
+    const rigs = [];
+    group.traverse(node => { if (node.userData?.rig) rigs.push(node.userData.rig); });
+    return rigs;
   }
   makeActor(signature, label) {
     const group = new THREE.Group();
@@ -322,7 +420,7 @@ class App {
       name.scale.multiplyScalar(.8);
       group.add(name);
     }
-    return {group, signature, phase: Math.random() * Math.PI * 2, ground: 0};
+    return {group, signature, label, phase: Math.random() * Math.PI * 2, ground: 0};
   }
   releaseActor(entry) {
     this.scene.remove(entry.group);
@@ -368,15 +466,41 @@ class App {
       }
       this.currentData = data;
       this.setNav(info, position);
+      this.resize();
     } catch (error) { this.fatal(error.message); return; }
     $("loading").hidden = true;
+    document.body.dataset.loading = "false";
   }
   setNav(info, position) {
     this.nav = new Navigation(this.currentData.levels[info.level]);
     this.position = position.slice();
-    this.foot = this.nav.elevation(...position) ?? 0;
+    const spot = this.standNear(position);
+    if (spot) this.position = spot;
+    this.foot = this.nav.elevation(...this.position) ?? 0;
     this.route = []; this.goal = null;
     this.lightScene(info);
+  }
+
+  // 存档点若落在实体格里（碰撞网格更新过），就近落到能站的一格，别让人一进来就动不了。
+  standNear(position) {
+    if (this.nav.elevation(...position) !== null) return position;
+    const step = this.nav.step;
+    const [col0, row0] = [Math.round((position[0] - this.nav.x) / step), Math.round((position[1] - this.nav.y) / step)];
+    const reach = Math.ceil(3.0 / step);
+    const open = (col, row) => this.nav.open(this.nav.index(col, row));
+    let best = null;
+    for (let dr = -reach; dr <= reach; dr++) {
+      for (let dc = -reach; dc <= reach; dc++) {
+        const col = col0 + dc, row = row0 + dr;
+        if (!open(col, row)) continue;
+        const point = this.nav.point(this.nav.index(col, row));
+        const exits = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([a, b]) => open(col + a, row + b)).length;
+        // 三面是墙的位置往后退一格的分，尽量挑能走开的地方。
+        const score = Math.hypot(point[0] - position[0], point[1] - position[1]) + (exits <= 1 ? 2 : exits === 2 ? .8 : 0);
+        if (best === null || score < best[0]) best = [score, point];
+      }
+    }
+    return best ? best[1] : position;
   }
 
   lightScene(info) {
@@ -487,7 +611,7 @@ class App {
       let figure = this.figures.get(id);
       if (!figure || figure.signature !== signature) {
         if (figure) this.releaseActor(figure);
-        figure = this.makeActor(signature, id === "guard" ? spec.name : "");
+        figure = this.makeActor(signature, id === "guard" ? spec.name : spec.name);
         this.figures.set(id, figure);
         this.scene.add(figure.group);
       }
@@ -501,9 +625,14 @@ class App {
     }
     if (!guard && this.guardCone) { this.scene.remove(this.guardCone); this.guardCone = null; }
   }
-  updateCast() {
+  updateCast(dt) {
     for (const figure of this.figures.values()) {
       figure.group.position.y = figure.ground + Math.sin(this.walkTime * 1.5 + figure.phase) * .012;
+      const talking = this.state?.progress?.speaker === figure.label;
+      for (const rig of this.rigsOf(figure.group)) {
+        this.playClip(rig.owner, talking ? "talk" : "idle", .3);
+        rig.mixer.update(dt);
+      }
     }
   }
   updateGuardCone(guard, at) {
@@ -605,16 +734,20 @@ class App {
       this.track = id;
       this.musicAudio ??= new Audio();
       this.musicAudio.loop = true;
+      this.musicAudio.preload = "auto";
       this.musicAudio.src = "/audio/" + encodeURIComponent(MUSIC_FILES[id] + ".mp3");
       this.musicAudio.volume = this.prefs.volume * .8;
+      this.musicAudio.addEventListener("error", () => this.flash("这段音乐没能载入：" + MUSIC_FILES[id]));
     }
     this.musicAudio?.play().catch(() => {});
   }
   setSound(on) {
     this.musicOn = on;
+    this.prefs.sound = on;
+    this.savePrefs();
     if (on) this.updateMusic();
     else this.musicAudio?.pause();
-    for (const id of ["game-sound"]) $(id).textContent = on ? this.t("ui.sound-on") : this.t("ui.sound-off");
+    this.syncSoundLabel();
   }
 
   // ---------- 交互 ----------
@@ -766,9 +899,12 @@ class App {
   free(x, y, foot) {
     // 探测半径必须小于半个格子。否则站在贴墙那一格的中心，探测点会四舍五入进墙里，整格平地都走不了。
     const radius = (this.nav?.step || .48) * .42;
-    const diag = radius * .72;
-    for (const [dx, dy] of [[radius, 0], [-radius, 0], [0, radius], [0, -radius], [diag, diag], [-diag, diag], [diag, -diag], [-diag, -diag]]) {
-      if (this.walkable(x + dx, y + dy, foot) === null) return false;
+    const here = this.nav?.closes ? this.nav.closes(x, y) : null;
+    for (const [dx, dy] of [[radius, 0], [-radius, 0], [0, radius], [0, -radius]]) {
+      const px = x + dx, py = y + dy;
+      // 还站在同一格里时，探针不该替邻格做决定：窄雪堆上的人要能走下来。
+      if (here !== null && this.nav.closes(px, py) === here) continue;
+      if (this.walkable(px, py, foot) === null) return false;
     }
     return true;
   }
@@ -845,19 +981,29 @@ class App {
     if (moved) this.walkTime += dt * (this.sprinting ? 15 : 11);
     this.avatar.position.set(this.position[0], this.foot, -this.position[1]);
     if (this.character) {
-      const lift = moved ? Math.abs(Math.sin(this.walkTime)) * .07 : 0;
+      const lift = moved ? Math.abs(Math.sin(this.walkTime)) * .05 : 0;
       this.character.position.y = THREE.MathUtils.lerp(this.character.position.y, lift, Math.min(1, dt * 16));
-      this.character.rotation.z = moved ? Math.sin(this.walkTime) * .04 : 0;
-      const hide = !!this.state?.progress?.hiding;
+      const rig = this.character.userData.rig;
+      const moving = moved || this.route.length > 0;
+      this.playClip(this.character, moving ? (this.sprinting ? "run" : "walk") : "idle", .16);
+      if (rig) {
+        rig.mixer.update(dt);
+        const speed = this.sprinting ? 1.35 : 1.0;
+        for (const name of ["walk", "run"]) {
+          const action = rig.actions[name];
+          if (action) action.setEffectiveTimeScale(moving ? speed : 1);
+        }
+      }
       const worn = !!this.state?.progress?.glasses;
+      const hidden = !!this.state?.progress?.hiding;
       this.character.traverse(node => {
         if (node.name === "sunglasses") node.visible = worn;
         if (!node.isMesh || !node.material) return;
         const materials = Array.isArray(node.material) ? node.material : [node.material];
         for (const material of materials) {
           const base = material.userData.baseOpacity ?? 1;
-          material.opacity = hide ? base * .35 : base;
-          material.transparent = hide || base < .999;
+          material.opacity = hidden ? base * .35 : base;
+          material.transparent = hidden || base < .999;
         }
       });
     }
@@ -932,7 +1078,7 @@ class App {
     }
     this.updateMovement(dt);
     this.updateCamera(dt);
-    this.updateCast();
+    this.updateCast(dt);
     this.prompt();
     this.renderer.render(this.scene, this.camera);
     if (this.state?.progress?.phase === "night" && (this.tickAt === undefined || time - this.tickAt > 1200)) {
@@ -1036,6 +1182,10 @@ class App {
       button.onclick = () => this.action("chat", {text:button.dataset.topic});
     });
     $("game-sound").onclick = () => this.setSound(!this.musicOn);
+    // 右上角的地图、任务、设置三个按钮要能点开面板（键盘 M / V / C 也走同一套开关）。
+    $("open-map").onclick = () => this.togglePanel("map-panel");
+    $("open-tasks").onclick = () => this.togglePanel("task-panel");
+    $("open-settings").onclick = () => this.togglePanel("settings-panel");
     $("restart").onclick = () => this.action("restart", {});
     $("logout").onclick = async () => { await this.api.request("logout", {}); location.reload(); };
     $("change-mode").onclick = () => this.showMode();
@@ -1160,11 +1310,15 @@ class App {
     this.dist = {near:2.4, mid:3.6, far:5.2}[this.prefs.cam] || 3.6;
     $("volume").value = Math.round(this.prefs.volume * 100);
     $("volume-label").textContent = Math.round(this.prefs.volume * 100) + "%";
+    this.musicOn = this.prefs.sound !== false;
+    this.syncSoundLabel();
+    this.track = null;
   }
 }
 
 try {
   const app = new App();
+  window.__town = app;
 } catch (error) {
   console.error(error);
   window.__bootError = error && error.stack ? error.stack : String(error);

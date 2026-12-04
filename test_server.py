@@ -1,6 +1,7 @@
 """规则与账户接口回归。临时数据库、模型和时钟均隔离于真实存档。"""
 import http.cookiejar
 import json
+import math
 from pathlib import Path
 import tempfile
 import threading
@@ -272,6 +273,30 @@ class ApiRange(unittest.TestCase):
                 if height is None and scene["map"] == "town" and obj["kind"] not in ("door",):
                     height = self.nearest_stand(scene, obj["x"], obj["y"], game.REACH)
                 self.assertIsNotNone(height, f"{scene_id}.{obj['id']} 不可站立")
+
+    def test_settle_moves_saves_out_of_solid_cells(self):
+        # 碰撞网格换过几次，落在实体格里的旧存档会被挪到最近空地，否则一进游戏就动不了。
+        p = game.new_game("测试")
+        p["scene"] = "town"
+        p["position"] = [-1.67, -25.99]
+        game.settle(p)
+        self.assertIsNotNone(game.elevation("town", 0, *p["position"]))
+        self.assertLess(math.dist(p["position"], [-1.67, -25.99]), 3.0)
+
+    def test_doors_land_on_walkable_ground(self):
+        p = game.new_game("测试")
+        p["glasses"] = True
+        p["inventory"]["glasses"] = 1
+        for door in ("flower", "bakery", "workshop", "library", "community"):
+            obj = next(o for o in game.SCENES["town"]["objects"] if o["id"] == door)
+            p["scene"] = "town"
+            p["position"] = [obj["x"], obj["y"]]
+            p["foot"] = game.elevation("town", 0, obj["x"], obj["y"])
+            game.act(p, {"action": "interact", "target": door}, now=1000.0)
+            scene = game.SCENES[p["scene"]]
+            self.assertEqual(p["scene"], door)
+            self.assertIsNotNone(game.elevation(scene["map"], scene["level"], *p["position"]),
+                                 f"{door} 进门后站在了实体格里")
 
     def nearest_stand(self, scene, x, y, radius):
         origin, step, columns, rows, heights = game.grid(scene["map"], scene["level"])

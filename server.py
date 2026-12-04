@@ -360,6 +360,15 @@ class Handler(BaseHTTPRequestHandler):
         settings = conn.execute("SELECT mode,base_url,model,provider FROM settings WHERE user_id=?", (uid,)).fetchone()
         save = conn.execute("SELECT * FROM saves WHERE user_id=?", (uid,)).fetchone()
         progress = json.loads(save["progress"])
+        # 碰撞网格更新过，旧存档可能落在实体格里。settle 会把人挪到最近空地，这里顺手写回，
+        # 这样下次读到的就是修好的坐标；不动 revision，免得客户端收到 409。
+        settled = dict(progress)
+        game.settle(settled)
+        if settled != progress:
+            conn.execute("UPDATE saves SET progress=? WHERE user_id=?",
+                         (json.dumps(settled, ensure_ascii=False), uid))
+            conn.commit()
+            progress = settled
         slots = []
         for slot in conn.execute("SELECT * FROM manual_slots WHERE user_id=? ORDER BY slot", (uid,)):
             sp = json.loads(slot["progress"])

@@ -151,8 +151,89 @@ def linked_color(socket, depth=0):
     return None
 
 
+def textured_materials(objects):
+    """材质里已经接了图片的，贴图要跟着导出，不能再压成纯色。"""
+    found = set()
+    for obj in objects:
+        if obj.type != "MESH":
+            continue
+        for slot in obj.data.materials:
+            if slot and slot.node_tree:
+                if any(node.type == "TEX_IMAGE" and node.image for node in slot.node_tree.nodes):
+                    found.add(slot.name)
+    return found
+
+
+def mapping_scale(material):
+    """材质里「映射」节点的缩放，用来决定贴图在模型上铺多大。"""
+    for node in material.node_tree.nodes:
+        if node.type == "MAPPING":
+            return tuple(float(v) for v in node.inputs["Scale"].default_value)
+    return (1.0, 1.0, 1.0)
+
+
+def uses_object_coordinates(material, image_node):
+    """贴图坐标是不是从物体的空间取（而不是已有 UV）。"""
+    if not image_node.inputs["Vector"].is_linked:
+        return True
+    node = image_node.inputs["Vector"].links[0].from_node
+    seen = 0
+    while node is not None and seen < 12:
+        seen += 1
+        if node.type == "TEX_COORD":
+            return True
+        if node.type == "UVMAP":
+            return False
+        vector = node.inputs.get("Vector")
+        if vector is None or not vector.is_linked:
+            return True
+        node = vector.links[0].from_node
+    return True
+
+
+def ensure_uvs(objects):
+    """glTF 只认 UV。带贴图的网格若没有 UV，就按材质的映射比例用物体坐标生成一套。
+
+    原材质用「物体坐标 × 缩放」平铺贴图。这里按每个面的朝向选投影轴（正对上下用 XY、
+    朝侧面用 ZY 或 XZ），竖直的墙和台阶才不会把贴图拉成条状。
+    """
+    textured = textured_materials(objects)
+    done = 0
+    for obj in objects:
+        if obj.type != "MESH" or not obj.data.polygons:
+            continue
+        names = {slot.name for slot in obj.data.materials if slot and slot.name in textured}
+        if not names:
+            continue
+        if obj.data.uv_layers:
+            continue
+        slots = [slot for slot in obj.data.materials if slot and slot.name in names]
+        mesh = obj.data
+        layer = mesh.uv_layers.new(name="UVMap")
+        transform = obj.matrix_world
+        normal_matrix = transform.to_3x3().inverted_safe().transposed()
+        for polygon in mesh.polygons:
+            index = polygon.material_index
+            material = obj.data.materials[index] if index < len(obj.data.materials) else None
+            scale = mapping_scale(material if material and material.name in textured else slots[0])
+            normal = (normal_matrix @ polygon.normal).normalized()
+            axis = max(range(3), key=lambda i: abs(normal[i]))
+            for loop_index in polygon.loop_indices:
+                co = transform @ mesh.vertices[mesh.loops[loop_index].vertex_index].co
+                if axis == 1:
+                    u, v = co.x, co.z
+                elif axis == 0:
+                    u, v = co.y, co.z
+                else:
+                    u, v = co.x, co.y
+                layer.data[loop_index].uv = (u * scale[0], v * scale[1])
+        done += 1
+    print("UVS", len(textured), "textured materials,", done, "meshes given UVs", flush=True)
+
+
 def paint_export_colors(objects):
-    """glTF 带不走颜色渐变、砖墙和噪波。墙面收成它自己的颜色，顶点色砖石保持花纹。"""
+    """glTF 带不走颜色渐变、砖墙和噪波。墙面收成它自己的颜色，带贴图的保留贴图，顶点色砖石保持花纹。"""
+    textured = textured_materials(objects)
     materials = {slot for obj in objects if obj.type == "MESH" for slot in obj.data.materials if slot and slot.node_tree}
     painted = 0
     for material in materials:
@@ -176,6 +257,9 @@ def paint_export_colors(objects):
                 layer = obj.data.color_attributes.new(name="Col", type="FLOAT_COLOR", domain="POINT")
                 for entry in layer.data:
                     entry.color = mean
+            # 已经接了贴图的（例如花岗岩铺地）保持原样：glTF 能同时带出贴图和顶点色。
+            if material.name in textured:
+                continue
             for link in list(base.links):
                 material.node_tree.links.remove(link)
             node = material.node_tree.nodes.new("ShaderNodeVertexColor")
@@ -184,6 +268,9 @@ def paint_export_colors(objects):
             painted += 1
             continue
         if not base.is_linked:
+            continue
+        # 贴图已经跟着导出，别再被压成单色。
+        if material.name in textured:
             continue
         color = linked_color(base)
         if color is None:
@@ -532,6 +619,7 @@ def export(key,args):
         meshes=[o for o in original.objects if prepared(o,world)]
         descriptor["missingTextures"]=restore_textures(meshes,args.source/"textures")
         if world:
+            ensure_uvs(meshes)
             paint_export_colors(meshes)
             simplify_links(meshes)
         if key=="community":

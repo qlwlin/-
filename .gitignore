@@ -2,3 +2,7 @@ data/
 __pycache__/
 *.pyc
 .screenshots/
+# 导出时临时搭建的源目录：.blend 与贴图都来自素材库，不进仓库。
+tools/_blend_src/
+tools/_*.png
+tools/_*.glb

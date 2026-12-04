@@ -404,6 +404,47 @@ def settle(p):
     # 早期三维版本把树屋平台写成了独立场景，现在它是苹果镇室外地图上的一块。
     if p.get("scene") == "treehouse":
         p["scene"] = "town"
+    # 碰撞网格换过几次，旧存档可能正落在实体格里。挪到最近的空地上，别让人一进来就动不了。
+    scene = SCENES.get(p.get("scene"))
+    position = p.get("position")
+    if not scene or not isinstance(position, list) or len(position) != 2:
+        return
+    if elevation(scene["map"], scene["level"], position[0], position[1]) is not None:
+        return
+    spot = nearest_stand(scene["map"], scene["level"], position[0], position[1])
+    if spot is None:
+        return
+    p["position"] = [round(spot[0], 2), round(spot[1], 2)]
+    p["foot"] = elevation(scene["map"], scene["level"], p["position"][0], p["position"][1])
+
+
+def nearest_stand(map_id, level, x, y, radius=3.0):
+    """从落点向外找一个能站的格子：优先近，也优先周围有路可走，避免落进一格宽的洞里。"""
+    origin, step, columns, rows, heights = grid(map_id, level)
+    col, row = int(round((x - origin[0]) / step)), int(round((y - origin[1]) / step))
+    reach = int(radius / step) + 1
+
+    def open_at(nc, nr):
+        if not (0 <= nc < columns and 0 <= nr < rows):
+            return False
+        return heights[nr * columns + nc] != -32768
+
+    best = None
+    for dr in range(-reach, reach + 1):
+        for dc in range(-reach, reach + 1):
+            nc, nr = col + dc, row + dr
+            if not open_at(nc, nr):
+                continue
+            px, py = origin[0] + nc * step, origin[1] + nr * step
+            distance = ((px - x) ** 2 + (py - y) ** 2) ** 0.5
+            exits = sum(1 for ddc, ddr in ((1, 0), (-1, 0), (0, 1), (0, -1)) if open_at(nc + ddc, nr + ddr))
+            # 三面是墙的格子往后退一格的分，尽量挑能站能走的地方。
+            score = distance + (2.0 if exits <= 1 else 0.0) + (0.8 if exits == 2 else 0.0)
+            if best is None or score < best[0]:
+                best = (score, px, py)
+    if best is None:
+        return None
+    return best[1], best[2]
 
 
 def view(p):
@@ -650,6 +691,12 @@ def act(p, data, ai=None, now=None):
             need(False, "夜里商店关门了。走后院烟囱。")
         p["scene"] = obj["dest"]
         p["position"] = {"town": [36.08, 39.60]}.get(obj["dest"]) or obj.get("spawn") or [0, 0]
+        # 门口落点有时正好压在门框那一格上，挪到最近能站的地方。
+        target = SCENES[p["scene"]]
+        if elevation(target["map"], target["level"], p["position"][0], p["position"][1]) is None:
+            spot = nearest_stand(target["map"], target["level"], p["position"][0], p["position"][1], 2.4)
+            if spot is not None:
+                p["position"] = [round(spot[0], 2), round(spot[1], 2)]
         p["foot"] = None
         p["hiding"] = None
         if obj["dest"] == "night_flower":
