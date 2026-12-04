@@ -134,7 +134,7 @@ class App {
     this.guardCone = null;
     this.raycaster = new THREE.Raycaster();
     this.yaw = 2.5; this.pitch = .42; this.dist = 3.6;
-    this.position = [0, 0]; this.foot = 0;
+    this.position = [0, 0]; this.foot = 0; this.stepLift = 0;
     this.walkTime = 0; this.last = 0; this.moving = false;
     this.lastMoveSent = 0;
     this.holdStart = 0;
@@ -897,16 +897,9 @@ class App {
     return height;
   }
   free(x, y, foot) {
-    // 探测半径必须小于半个格子。否则站在贴墙那一格的中心，探测点会四舍五入进墙里，整格平地都走不了。
-    const radius = (this.nav?.step || .48) * .42;
-    const here = this.nav?.closes ? this.nav.closes(x, y) : null;
-    for (const [dx, dy] of [[radius, 0], [-radius, 0], [0, radius], [0, -radius]]) {
-      const px = x + dx, py = y + dy;
-      // 还站在同一格里时，探针不该替邻格做决定：窄雪堆上的人要能走下来。
-      if (here !== null && this.nav.closes(px, py) === here) continue;
-      if (this.walkable(px, py, foot) === null) return false;
-    }
-    return true;
+    // 网格已经按身体体积算过实体（墙、家具、围栏都挡），所以这里只确认落点本身能站。
+    // 再加一圈探针反而会把窄路、门洞判死：站在门里往外走，探针会落进两侧门框。
+    return this.walkable(x, y, foot) !== null;
   }
   tryStep(dx, dy) {
     const [x, y] = this.position;
@@ -923,7 +916,16 @@ class App {
     if (Math.abs(dx) + Math.abs(dy) < 1e-4) return false;
     const height = this.walkable(x + dx, y + dy, this.foot);
     this.position = [x + dx, y + dy];
-    this.foot = THREE.MathUtils.lerp(this.foot, height, .5);
+    // 往上迈台阶要立刻抬脚到位。之前统一用慢速插值，人已经走进台阶里，
+    // 脚还在下面，看起来就是穿模；向下的落差反而可以慢慢落。
+    const rise = height - this.foot;
+    if (rise > 0.012) {
+      this.foot = height;
+      // 迈台阶时把身体再抬高一点，像真的跨上去，收尾再落回。
+      this.stepLift = Math.min(0.30, rise + 0.16);
+    } else {
+      this.foot = THREE.MathUtils.lerp(this.foot, height, .5);
+    }
     const heading = Math.atan2(dx, -dy);
     const turn = Math.atan2(Math.sin(heading - this.avatar.rotation.y), Math.cos(heading - this.avatar.rotation.y));
     this.avatar.rotation.y += turn * .35;
@@ -976,13 +978,20 @@ class App {
       }
     }
     const fixed = this.nav.elevation(...this.position);
-    if (fixed !== null) this.foot = THREE.MathUtils.lerp(this.foot, fixed, Math.min(1, dt * 14));
+    if (fixed !== null) {
+      // 上台阶瞬间到位、下台阶缓缓落下，避免脚陷进石阶里。
+      const gap = fixed - this.foot;
+      this.foot = gap > 0.012 ? fixed : THREE.MathUtils.lerp(this.foot, fixed, Math.min(1, dt * 14));
+    }
     this.moving = moved;
     if (moved) this.walkTime += dt * (this.sprinting ? 15 : 11);
+    this.stepLift = Math.max(0, (this.stepLift || 0) - dt * 3.2);
     this.avatar.position.set(this.position[0], this.foot, -this.position[1]);
     if (this.character) {
-      const lift = moved ? Math.abs(Math.sin(this.walkTime)) * .05 : 0;
-      this.character.position.y = THREE.MathUtils.lerp(this.character.position.y, lift, Math.min(1, dt * 16));
+      // 走路时抬脚：迈步的起伏 + 上台阶时额外抬高一点，跨过台阶不再穿模。
+      const stride = moved ? Math.abs(Math.sin(this.walkTime)) * .07 : 0;
+      const lift = stride + this.stepLift;
+      this.character.position.y = THREE.MathUtils.lerp(this.character.position.y, lift, Math.min(1, dt * 22));
       const rig = this.character.userData.rig;
       const moving = moved || this.route.length > 0;
       this.playClip(this.character, moving ? (this.sprinting ? "run" : "walk") : "idle", .16);
@@ -1021,14 +1030,14 @@ class App {
     if (cinema) { this.cineCamera(); return; }
     const ride = this.state?.progress?.carousel_at;
     const riding = ride && (Date.now() / 1000 - ride) < 7 && this.state.progress.scene === "town";
+    if (riding) {
+      // 坐木马：镜头固定在木马外侧的观众位，看着木马转。
+      // 玩家自己的位置和朝向完全不参与，所以不会出现「人物自己转起来」。
+      this.rideCamera(dt, Date.now() / 1000 - ride);
+      return;
+    }
     const pivotY = this.foot + 1.55;
     const pivot = new THREE.Vector3(this.position[0], pivotY, -this.position[1]);
-    if (riding) {
-      const t = (Date.now() / 1000 - ride) / 7;
-      const angle = t * Math.PI * 2 + 1.2;
-      pivot.set(0 + Math.sin(angle) * 2.1, 1.9 + Math.sin(t * Math.PI) * .8, -1.2 - Math.cos(angle) * 2.1);
-      this.avatar.position.set(pivot.x, .55, pivot.z);
-    }
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
     const dir = new THREE.Vector3(Math.sin(this.yaw) * cp, sp, Math.cos(this.yaw) * cp);
     const shoulder = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).multiplyScalar(.45);
@@ -1042,6 +1051,15 @@ class App {
     this.camera.position.lerp(target, Math.min(1, dt * 18));
     const look = pivot.clone().addScaledVector(dir, -4).add(shoulder);
     this.camera.lookAt(look);
+  }
+  rideCamera(dt, elapsed) {
+    // 木马中心在 (0, 1.2)，半径约 3.7 米。镜头站到南侧 9 米外略高，
+    // 缓慢横移一点表现“转起来”，但绝不围着玩家打转。
+    const t = Math.min(1, Math.max(0, elapsed / 7));
+    const drift = Math.sin(t * Math.PI) * 1.2;
+    const target = new THREE.Vector3(0 - drift, 3.6, -1.2 + 9.0);
+    this.camera.position.lerp(target, Math.min(1, dt * 3));
+    this.camera.lookAt(0, 1.9, -1.2);
   }
   cineCamera() {
     const t = Date.now() / 1000 - this.cinema.start;
@@ -1101,7 +1119,13 @@ class App {
     this.resize();
     addEventListener("blur", () => this.keys.clear());
     addEventListener("keydown", event => {
-      if (event.target.tagName === "INPUT" || event.target.tagName === "TEXTAREA" || event.target.tagName === "SELECT") return;
+      const typing = event.target.tagName === "INPUT" || event.target.tagName === "TEXTAREA" || event.target.tagName === "SELECT";
+      // 按 Esc 先关掉打开的面板与对话框（含诺拉的聊天框），输入框里也生效。
+      if (event.code === "Escape" && this.closeOverlays()) {
+        event.preventDefault();
+        return;
+      }
+      if (typing) return;
       const b = this.bindings();
       if (["KeyW","KeyA","KeyS","KeyD","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(event.code)) event.preventDefault();
       if ($("game-screen").hidden) return;
@@ -1202,6 +1226,29 @@ class App {
     if (id === "settings-panel" && !panel.hidden) this.renderSettings();
     if (id === "map-panel" && !panel.hidden) this.renderMap();
     if (!panel.hidden) document.exitPointerLock?.();
+  }
+
+  // Esc 逐层关界面：先关弹出的对话框，再关面板，最后关诺拉的聊天框。
+  // 返回 true 表示这次按键已经被界面消化掉，不该再传给移动逻辑。
+  closeOverlays() {
+    for (const id of ["api-dialog", "alias-dialog", "choice-dialog", "save-dialog", "warning-dialog"]) {
+      const dialog = $(id);
+      if (!dialog || !dialog.open) continue;
+      if (id === "choice-dialog" || id === "alias-dialog") return true;
+      dialog.close();
+      return true;
+    }
+    for (const id of ["settings-panel", "map-panel", "task-panel"]) {
+      const panel = $(id);
+      if (panel && !panel.hidden) { panel.hidden = true; return true; }
+    }
+    const chat = $("chat-box");
+    if (chat && !chat.hidden) {
+      chat.hidden = true;
+      $("chat-input").blur();
+      return true;
+    }
+    return false;
   }
   renderMap() {
     const board = $("map-board");

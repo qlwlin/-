@@ -14,6 +14,9 @@ import bpy
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import inside_walk as IW
+
 
 FILES = {
     "town": "outside/town_square.blend",
@@ -378,29 +381,31 @@ def lift_snow(scene, grid):
 
 
 def inside_nav(scene, key):
+    """室内行走网格：地板能走，家具、柜台、墙体一律挡人。
+
+    用几何碰撞而不是只认 Collider 命名的对象，沙发、衣架、壁炉、展示柜
+    只要实际挡路就会拦住人，不会因为模型没起对名字而漏掉。
+    """
     extent, _, floor, _ = ROOMS[key]
-    colliders=[]
-    for obj in scene.objects:
-        if obj.type != "MESH" or "Collider" not in obj.name:
-            continue
-        lower, _ = bounds(obj)
-        if lower[2] < floor+.53:
-            colliders.append(rectangle(obj,.20))
     def height(x,y):
         if key == "flower" and x < -4.96 and y < -3.91:
             return None
         if key == "community" and y > 2.6 and -3.1 < x < 3.1:
             return .39
         return floor
-    primary = nav_grid(extent,.19,height,colliders)
+    objects = [o for o in scene.objects if o.type == "MESH" and prepared(o, False)]
+    primary = IW.build_nav(objects, extent, .19, height,
+                           skip=("stair", "baluster", "railing", "rail", "carpet", "rug"))
     if key != "flower":
         return [primary]
-    upper_colliders = [
-        (1.38,1.53,4.12,2.65), # void above the landing
-        (-4.66,1.76,-3.10,3.78), # bed
-        (-2.99,2.05,-2.43,2.56), # nightstand
-    ]
-    return [primary, nav_grid((-4.86,5.05,-4.08,3.99),.18,lambda x,y: 3.55,upper_colliders)]
+    # 二楼阁楼：地板高度固定 3.55 米，楼梯口那一块是挑空。
+    def upper_floor(x, y):
+        if 1.38 < x < 1.53 and 2.65 < y < 4.12:
+            return None
+        return 3.55
+    upper = IW.build_nav(objects, (-4.86, 5.05, -4.08, 3.99), .18, upper_floor,
+                         skip=("stair", "baluster", "railing", "rail", "carpet", "rug"))
+    return [primary, upper]
 
 
 def nearest(grid, xy):

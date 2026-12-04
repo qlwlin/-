@@ -267,12 +267,13 @@ class ApiRange(unittest.TestCase):
         self.assertIsNone(game.nora_line("你应该去社区中心。"))
 
     def test_anchor_walkability(self):
+        # 交互点可以落在实体上（柜台、井沿、长椅），但要能站在伸手可及的地方。
         for scene_id, scene in game.SCENES.items():
             for obj in scene["objects"]:
                 height = game.elevation(scene["map"], scene["level"], obj["x"], obj["y"])
-                if height is None and scene["map"] == "town" and obj["kind"] not in ("door",):
+                if height is None and obj["kind"] != "door":
                     height = self.nearest_stand(scene, obj["x"], obj["y"], game.REACH)
-                self.assertIsNotNone(height, f"{scene_id}.{obj['id']} 不可站立")
+                self.assertIsNotNone(height, f"{scene_id}.{obj['id']} 附近没有能站的位置")
 
     def test_settle_moves_saves_out_of_solid_cells(self):
         # 碰撞网格换过几次，落在实体格里的旧存档会被挪到最近空地，否则一进游戏就动不了。
