@@ -448,7 +448,7 @@ class AccountFlow(unittest.TestCase):
             row = conn.execute("SELECT password_hash FROM users WHERE username='WinterPlayer'").fetchone()
             self.assertNotEqual(row[0], account["password"])
             fixture = state["progress"].copy()
-            fixture.update(scene="town", position=[8.0, -6.0], met_nora=True)
+            fixture.update(scene="town", position=list(game.NORA_SPOTS["square"]), met_nora=True)
             conn.execute("UPDATE saves SET progress=? WHERE user_id=(SELECT id FROM users WHERE username='WinterPlayer')",
                          (json.dumps(fixture),))
         _, state = self.request(a, "session")

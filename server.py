@@ -83,6 +83,29 @@ def password_hash(password, salt):
     return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 600000).hex()
 
 
+def public_mode():
+    return os.environ.get("APPLE_TOWN_PUBLIC", "").strip().lower() in {"1", "true", "yes"}
+
+
+def valid_host(host):
+    if not host or any(char in host for char in "\r\n\t /"):
+        return False
+    name = host.split(":")[0].strip("[]")
+    return bool(name) and len(host) <= 255
+
+
+def same_site(origin, host):
+    parts = urlsplit(origin)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        return False
+    host_name = host.split(":")[0].strip("[]").lower()
+    if parts.hostname.lower() != host_name:
+        return False
+    if host.count(":") == 1 and parts.port and host.split(":")[1] != str(parts.port):
+        return False
+    return True
+
+
 def protect_key(value, decrypt=False):
     """使用 Windows DPAPI；密钥仅能由当前 Windows 用户解密。"""
     if os.name != "nt":
@@ -380,12 +403,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def check_origin(self):
         host = self.headers.get("Host", "")
-        if host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"):
+        port = self.server.server_port
+        local_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if host not in local_hosts and not (public_mode() and valid_host(host)):
             raise GameError("只允许从本机地址访问。", 403)
         origin = self.headers.get("Origin")
-        if origin and origin not in (f"http://127.0.0.1:{self.server.server_port}",
-                                     f"http://localhost:{self.server.server_port}"):
+        if not origin:
+            return
+        allowed = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+        if public_mode() and same_site(origin, host):
+            return
+        if origin not in allowed:
             raise GameError("不允许跨站访问。", 403)
+
+    def session_cookie(self, token, clear=False):
+        secure = "; Secure" if public_mode() else ""
+        if clear:
+            return f"session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{secure}"
+        return f"session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800{secure}"
 
     def send_audio(self, path):
         name = unquote(path[len("/audio/"):])
@@ -463,7 +498,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", content_type if content_type.startswith("image/") else content_type + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self' blob:; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' blob:; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
             self.end_headers()
             self.wfile.write(data)
         except GameError as exc:
@@ -484,7 +519,7 @@ class Handler(BaseHTTPRequestHandler):
                                   if p.strip().startswith("session=")), "")
                     conn.execute("DELETE FROM sessions WHERE token_hash=?", (hashlib.sha256(token.encode()).hexdigest(),))
                     conn.commit()
-                    self.send_json({"ok": True}, cookie="session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+                    self.send_json({"ok": True}, cookie=self.session_cookie("", clear=True))
                 elif path == "/api/mode":
                     if data.get("mode") != "offline":
                         raise GameError("请选择离线模式，或验证 API 后进入本地模式。")
@@ -565,7 +600,7 @@ class Handler(BaseHTTPRequestHandler):
         conn.commit()
         state = self.state(conn, uid)
         state["choose_mode"] = True
-        self.send_json(state, cookie=f"session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800")
+        self.send_json(state, cookie=self.session_cookie(token))
 
     def action(self, conn, uid, data):
         state = self.state(conn, uid)
@@ -621,12 +656,17 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")))
+    parser.add_argument("--public", action="store_true", help="监听公网地址，并允许对应域名访问")
     args = parser.parse_args()
+    if args.public:
+        os.environ["APPLE_TOWN_PUBLIC"] = "1"
     initialize()
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    bind = "0.0.0.0" if public_mode() else "127.0.0.1"
+    server = ThreadingHTTPServer((bind, args.port), Handler)
     server.login_attempts = {}
-    print(f"苹果镇已启动：http://127.0.0.1:{args.port}", flush=True)
+    shown = "0.0.0.0" if bind == "0.0.0.0" else "127.0.0.1"
+    print(f"苹果镇已启动：http://{shown}:{args.port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

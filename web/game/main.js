@@ -527,7 +527,7 @@ class App {
         this.lighting.add(fill);
       }
     }
-    for (const lamp of (this.currentData.lamps || [])) {
+    for (const lamp of (this.currentData?.lamps || [])) {
       const energy = night ? lamp.energy * .9 : lamp.energy * (town ? .35 : .6);
       const light = new THREE.PointLight(new THREE.Color().setRGB(...lamp.color), clamp(energy * .055, 0, 30), 13);
       light.position.set(lamp.position[0], lamp.position[2], -lamp.position[1]);
@@ -589,7 +589,8 @@ class App {
     const here = (x, y) => [x, this.nav?.elevation(x, y) ?? 0, -y];
     if (p.scene === "flower") {
       if (!p.phase.startsWith("night")) {
-        if (state.world.nora_scene === "flower") want.set("nora", {color:0xc46a82, name:"诺拉", at:here(2.15, -.77)});
+        const nora = state.world.objects.find(o => o.id === "nora");
+        if (nora) want.set("nora", {color:0xc46a82, name:"诺拉", at:here(nora.x, nora.y)});
         want.set("rose", {color:0x8c5b62, name:"萝丝", at:here(1.8, .6)});
         want.set("finn", {color:0x5a6e5c, name:"芬恩", at:here(3.4, 2.2)});
       }
@@ -597,8 +598,10 @@ class App {
     else if (p.scene === "workshop") want.set("gwen", {color:0x6b5a7c, name:"格温", at:here(.8, 1.8)});
     else if (p.scene === "library") want.set("ada", {color:0x5f7a86, name:"艾达", at:here(4.6, -1.5)});
     else if (p.scene === "town") {
-      if (state.world.nora_scene === "square") want.set("nora", {color:0xc46a82, name:"诺拉", at:here(8, -6)});
-      if (state.world.nora_scene === "park") want.set("nora", {color:0xc46a82, name:"诺拉", at:here(30, 33.5)});
+      // 诺拉的坐标以服务端下发的对象为准，不在客户端写死，
+      // 否则服务端调整站位（比如她曾经站进喷泉里）时前端不会跟着变。
+      const nora = state.world.objects.find(o => o.id === "nora");
+      if (nora) want.set("nora", {color:0xc46a82, name:"诺拉", at:here(nora.x, nora.y)});
       if (p.phase !== "night") want.set("kids", {color:0x7d8a5c, name:"三个孩子", at:here(7, -5)});
     }
     const guard = state.world.guard;
@@ -942,7 +945,8 @@ class App {
     return [(-s * forward + c * right) / length, (c * forward + s * right) / length];
   }
   updateMovement(dt) {
-    if (!this.nav || this.busy || (this.state?.progress?.cutscene_at && !this.state?.progress?.ending)) return;
+    // 走路不跟网络请求绑在一起。公网往返要几百毫秒，若用 busy 卡住，人就会一顿一顿，甚至完全迈不开步。
+    if (!this.nav || (this.state?.progress?.cutscene_at && !this.state?.progress?.ending)) return;
     const locked = !!this.state?.world?.blocked;
     let moved = false;
     const direction = this.inputDirection();
@@ -1016,13 +1020,62 @@ class App {
         }
       });
     }
-    if (!locked || moved) this.sendMove();
+    if (moved) this.sendMove();
+    else if (this.wasMoving) this.sendMove(true);
+    this.wasMoving = moved;
   }
-  sendMove() {
+  sendMove(force=false) {
     const now = performance.now();
-    if (now - this.lastMoveSent < 140) return;
+    if (!force && now - (this.lastMoveSent || 0) < 160) return;
+    const pos = [+this.position[0].toFixed(2), +this.position[1].toFixed(2)];
+    const sprint = !!this.sprinting;
+    if (!force && this.lastSentPos && Math.hypot(pos[0] - this.lastSentPos[0], pos[1] - this.lastSentPos[1]) < 0.05 && this.lastSentSprint === sprint) return;
     this.lastMoveSent = now;
-    this.action("move", {position:[+this.position[0].toFixed(2), +this.position[1].toFixed(2)], sprint:!!this.sprinting});
+    this.lastSentPos = pos;
+    this.lastSentSprint = sprint;
+    this.postMove(pos, sprint);
+  }
+  async postMove(pos, sprint) {
+    if (!this.state) return;
+    if (this.moveFlight) { this.moveQueued = {pos, sprint}; return; }
+    this.moveFlight = true;
+    try {
+      const state = await this.api.request("action", {action:"move", revision:this.state.revision, position:pos, sprint});
+      this.acceptMove(state);
+    } catch (error) {
+      if (error.status === 409 || error.status === 400) {
+        try { await this.recoverMove(error.status === 400); } catch {}
+      }
+    } finally {
+      this.moveFlight = false;
+    }
+    if (this.moveQueued) {
+      const next = this.moveQueued;
+      this.moveQueued = null;
+      this.postMove(next.pos, next.sprint);
+    }
+  }
+  acceptMove(state) {
+    const previous = this.state?.progress;
+    this.state = state;
+    const next = state.progress;
+    if (previous && previous.scene !== next.scene) { this.applyState(state, true); return; }
+    if (previous && previous.phase !== next.phase && this.currentData) this.lightScene(state.world.scenes[next.scene]);
+    if (previous && previous.message !== next.message) this.syncDialogue(next, {progress:previous});
+  }
+  async recoverMove(rejected) {
+    const state = await this.api.request("session");
+    const serverPos = state.progress.position;
+    const dist = Math.hypot(serverPos[0] - this.position[0], serverPos[1] - this.position[1]);
+    if (rejected && dist > 0.35 && this.nav) {
+      this.position = serverPos.slice();
+      const height = this.nav.elevation(...this.position);
+      if (height !== null) this.foot = height;
+      this.route = [];
+      this.goal = null;
+      this.lastSentPos = null;
+    }
+    this.state = state;
   }
   updateCamera(dt) {
     if (!this.nav) return;

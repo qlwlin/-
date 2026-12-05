@@ -1,0 +1,11 @@
+.git
+.github
+data
+__pycache__
+**/__pycache__
+.screenshots
+tools
+docs
+test_server.py
+*.md
+terminals

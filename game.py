@@ -84,7 +84,7 @@ SCENES = {
         point("save3", "结冰池塘 · 挂画三", 35.65, 37.85, "painting", slot=3),
         point("glasses", "拿起旧墨镜", 20.0, 25.5, "glasses"),
         point("kids", "皮普、阿奇、迪迪", 7.0, -5.0, "kids"),
-        point("nora_park", "长椅 · 坐一会儿", 29.0, 33.0, "bench"),
+        point("nora_park", "长椅 · 坐一会儿", 33.2, 33.3, "bench"),
         point("picnic", "装饰野餐桌", 27.0, 36.0, "decor"),
         point("birds", "喂小鸟", 32.5, 37.0, "bird"),
         point("puddle", "踩结冰水洼", 24.0, 30.5, "puddle"),
@@ -179,7 +179,7 @@ SCENES = {
     ]),
 }
 
-NORA_SPOTS = {"square": (8.0, -6.0), "park": (30.0, 33.5), "flower": (2.15, -0.77)}
+NORA_SPOTS = {"square": (6.4, -5.2), "park": (33.2, 33.3), "flower": (2.15, -0.77)}
 NORA_TOWN_LABEL = {"square": "广场", "park": "公园", "flower": "花店"}
 
 
@@ -277,11 +277,11 @@ def objects(p):
     result = [deepcopy(obj) for obj in scene["objects"] if not (obj["id"] in COLLECTIBLES and obj["id"] in picked)]
     spot = nora_scene(p)
     if spot == "square" and p["scene"] == "town":
-        result.append(point("nora", "诺拉 · 聊一聊", *NORA_SPOTS["square"], "npc"))
+        result.append(point("nora", "诺拉 · 聊一聊", *stand_spot("town", 0, *NORA_SPOTS["square"]), "npc"))
     elif spot == "park" and p["scene"] == "town":
-        result.append(point("nora", "诺拉 · 聊一聊", *NORA_SPOTS["park"], "npc"))
+        result.append(point("nora", "诺拉 · 聊一聊", *stand_spot("town", 0, *NORA_SPOTS["park"]), "npc"))
     elif spot == "flower" and p["scene"] == "flower":
-        result.append(point("nora", "诺拉 · 聊一聊", *NORA_SPOTS["flower"], "npc"))
+        result.append(point("nora", "诺拉 · 聊一聊", *stand_spot("flower", 0, *NORA_SPOTS["flower"]), "npc"))
     if p["scene"] == "town" and not p["ending"] and p["phase"] != "night":
         result.append(point("kids", "皮普、阿奇、迪迪", 7.0, -5.0, "kids"))
     if p.get("dropped") and p["dropped"]["scene"] == p["scene"]:
@@ -447,6 +447,14 @@ def nearest_stand(map_id, level, x, y, radius=3.0):
     return best[1], best[2]
 
 
+def stand_spot(map_id, level, x, y):
+    """NPC 的站位：落在实体格里就挪到最近能站的地方，别让人物卡进喷泉或树里。"""
+    if elevation(map_id, level, x, y) is not None:
+        return [x, y]
+    spot = nearest_stand(map_id, level, x, y, 3.2)
+    return [round(spot[0], 2), round(spot[1], 2)] if spot else [x, y]
+
+
 def view(p):
     settle(p)
     g = guard(p)
@@ -592,8 +600,11 @@ def act(p, data, ai=None, now=None):
         if p.get("foot") is None:
             p["foot"] = height
         distance = math.dist(p["position"], pos)
-        speed = (SPEED_RUN if p.get("sprint") else SPEED_WALK) * (0.72 if p["carrying"] else 1.0)
-        allowed = max(.25, min(3.0, (now - p["last_move"]) * speed * 1.35))
+        sprint = bool(data.get("sprint"))
+        speed = (SPEED_RUN if sprint else SPEED_WALK) * (0.72 if p["carrying"] else 1.0)
+        # 公网延迟高时，客户端会先走再补报位置。放宽这一步的距离，避免慢链路被判“走太快”后把人弹回去。
+        elapsed = now - p["last_move"] if p.get("last_move") else 1.0
+        allowed = max(1.5, min(12.0, elapsed * speed * 2.0 + 1.0))
         need(distance <= allowed + .18, "走慢一点。")
         p["position"], p["foot"], p["last_move"] = pos, height, now
         if p["scene"].startswith("night_"):
