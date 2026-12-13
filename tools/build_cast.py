@@ -8,7 +8,7 @@
 """
 import json
 import math
-import struct
+import tempfile
 from pathlib import Path
 
 import bpy
@@ -16,8 +16,6 @@ from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "web" / "world"
-TMP = ROOT / "tools" / "_cast.glb"
-PREVIEW_DIR = ROOT / "tools" / "_cast_frames"
 
 MATS = {}
 
@@ -140,10 +138,10 @@ def lathe(name, profile, color, bone, sides=18, sx=1.0, sz=1.0, rough=0.94):
             b = ring * sides + nxt
             c = (ring + 1) * sides + nxt
             d = (ring + 1) * sides + index
-            faces.append((a, b, c, d))
-    faces.append(tuple(range(sides - 1, -1, -1)))
+            faces.append((d, c, b, a))
+    faces.append(tuple(range(sides)))
     top = (rings - 1) * sides
-    faces.append(tuple(top + index for index in range(sides)))
+    faces.append(tuple(top + index for index in reversed(range(sides))))
     mesh = bpy.data.meshes.new(name)
     mesh.from_pydata(verts, [], faces)
     mesh.update()
@@ -484,20 +482,27 @@ def face_features(c, r, cy, ink="#2a2422", mouth="#8c4a44", brows=True, smile=Tr
             c.add(arc("eye" + side, (sign * r * 0.34, eye_y, r * 0.90), r * 0.09, r * 0.016, ink, "Head",
                       math.radians(200), math.radians(340), steps=8, sides=5))
         else:
-            c.add(sphere("eye" + side, (sign * r * 0.34, eye_y, r * 0.90),
-                         (r * 0.058, r * 0.075, r * 0.03), ink, "Head", 14, 10))
+            c.add(sphere("eye" + side, (sign * r * 0.34, eye_y, r * 0.923),
+                         (r * 0.068, r * 0.084, r * 0.040), ink, "Head", 16, 10, rough=0.34))
+            c.add(sphere("glint" + side, ((sign * 0.34 - 0.018) * r, eye_y + 0.027 * r, r * 0.957),
+                         (r * 0.020, r * 0.021, r * 0.009), "#fff3df", "Head", 10, 6))
         if brows:
-            c.add(rbox("brow" + side, (sign * r * 0.34, cy + r * 0.28, r * 0.88),
+            c.add(rbox("brow" + side, (sign * r * 0.34, cy + r * 0.28, r * 0.89),
                        (r * 0.15, r * 0.022, r * 0.02), ink, "Head", bevel=r * 0.008,
                        rot=(0, sign * math.radians(-9), 0)))
         if blush:
-            c.add(sphere("blush" + side, (sign * r * 0.56, cy - r * 0.16, r * 0.78),
-                         (r * 0.075, r * 0.045, r * 0.012), blush, "Head", 12, 8))
+            c.add(sphere("blush" + side, (sign * r * 0.56, cy - r * 0.16, r * 0.794),
+                         (r * 0.105, r * 0.052, r * 0.020), blush, "Head", 16, 8,
+                         rot=(0, sign * 0.58, 0)))
+    nose = {"santa": (0.20, 0.145, "#dfa08a"), "hank": (0.16, 0.12, "#cf967b")}.get(
+        c.id, (0.115, 0.093, "#e8b298"))
+    c.add(sphere("nose", (0, cy - r * 0.105, r * 0.973), (r * nose[0], r * nose[1], r * nose[1]),
+                 nose[2], "Head", 18, 10))
     if smile:
-        c.add(arc("mouth", (0, cy - r * 0.34, r * 0.88), r * 0.09, r * 0.013, mouth, "Head",
+        c.add(arc("mouth", (0, cy - r * 0.30, r * 0.914), r * 0.11, r * 0.018, mouth, "Head",
                   math.radians(205), math.radians(335), steps=10, sides=5))
     else:
-        c.add(sphere("mouth", (0, cy - r * 0.33, r * 0.90), (r * 0.045, r * 0.035, r * 0.02), mouth, "Head", 12, 8))
+        c.add(sphere("mouth", (0, cy - r * 0.33, r * 0.926), (r * 0.067, r * 0.053, r * 0.022), mouth, "Head", 12, 8))
 
 
 def curved_panel(name, sections, spread, thickness, color, bone, rough=0.94, steps=9):
@@ -607,8 +612,8 @@ def sunglasses(c, r, cy):
     made = []
     for side, sign in (("Left", 1), ("Right", -1)):
         made.append(torus("ring" + side, (sign * r * 0.32, cy + r * 0.07, r * 0.93),
-                          r * 0.20, r * 0.028, "#1b1d21", bone, rot=(math.pi / 2, 0, 0), rough=0.45))
-        made.append(sphere("lens" + side, (sign * r * 0.32, cy + r * 0.07, r * 0.90),
+                          r * 0.20, r * 0.028, "#1b1d21", bone, rot=(0, 0, 0), rough=0.45))
+        made.append(sphere("lens" + side, (sign * r * 0.32, cy + r * 0.07, r * 0.977),
                            (r * 0.175, r * 0.175, r * 0.03), "#16181c", bone, 16, 10))
     made.append(rbox("bridge", (0, cy + r * 0.14, r * 0.93), (r * 0.28, r * 0.03, r * 0.03),
                      "#1b1d21", bone, bevel=r * 0.01))
@@ -736,7 +741,7 @@ def build_hank(H=1.61):
                        0.82, 0.013 * H, apron, "Spine1"))
     c.add(rbox("pocket", (-0.026 * H, 0.345 * H, 0.142 * H), (0.034 * H, 0.028 * H, 0.007 * H),
                "#e7dfd2", "Spine1", bevel=0.004 * H))
-    face_features(c, r, cy, mood=None) if False else face_features(c, r, cy, mouth="#7a3a34", brows=False)
+    face_features(c, r, cy, mouth="#7a3a34", brows=False)
     c.add(sphere("mustache", (0, cy - r * 0.30, r * 0.86), (r * 0.40, r * 0.12, r * 0.14), hair, "Head", 20, 12))
     c.add(sphere("mustachetip" + "L", (-r * 0.40, cy - r * 0.24, r * 0.80),
                  (r * 0.16, r * 0.10, r * 0.10), hair, "Head", 12, 8))
@@ -766,9 +771,9 @@ def build_ada(H=1.435):
     hair_cap(c, hair, r, cy, 1.34)
     c.add(sphere("bun", (0, cy - r * 0.92, -r * 0.66), (r * 0.30, r * 0.26, r * 0.26), hair, "Head", 16, 12))
     for side, sign in (("Left", 1), ("Right", -1)):
-        c.add(torus("ring" + side, (sign * r * 0.33, cy + r * 0.07, r * 0.92),
-                    r * 0.185, r * 0.020, "#3b3128", "Head", rot=(math.pi / 2, 0, 0), rough=0.5))
-    c.add(rbox("bridge", (0, cy + r * 0.13, r * 0.92), (r * 0.24, r * 0.022, r * 0.022),
+        c.add(torus("ring" + side, (sign * r * 0.33, cy + r * 0.07, r * 0.982),
+                    r * 0.185, r * 0.020, "#3b3128", "Head", rot=(0, 0, 0), rough=0.5))
+    c.add(rbox("bridge", (0, cy + r * 0.13, r * 0.982), (r * 0.33, r * 0.022, r * 0.022),
                "#3b3128", "Head", bevel=r * 0.008))
     for index, (dx, dy) in enumerate(((-0.02, 0.0), (0.02, 0.012))):
         c.add(rbox("book" + str(index), (dx * H, (0.245 + dy) * H, 0.06 * H),
@@ -826,7 +831,6 @@ def build_archie(H=1.06):
     c.add(lathe("jumper", [(0.22 * H, 0.14 * H), (0.36 * H, 0.152 * H), (0.48 * H, 0.14 * H),
                            (0.555 * H, 0.10 * H)], knit, "Spine1", sides=18, sz=0.92))
     face_features(c, r, cy, smile=False)
-    c.add(sphere("mouth", (0, cy - r * 0.34, r * 0.90), (r * 0.075, r * 0.06, r * 0.035), "#7a3a34", "Head", 12, 8))
     hair_cap(c, "#5c3a32", r, cy, 1.50)
     c.add(sphere("cap", (0, cy + r * 0.46, -r * 0.02), (r * 0.98, r * 0.62, r * 0.94), "#5c3a32", "Head", 24, 14))
     c.add(sphere("brim", (0, cy + r * 0.34, r * 0.72), (r * 0.62, r * 0.10, r * 0.42), "#5c3a32", "Head", 18, 10))
@@ -854,6 +858,103 @@ BUILDERS = {"santa": build_santa, "nora": build_nora, "finn": build_finn, "rose"
 ORDER = ("santa", "nora", "finn", "rose", "hank", "ada", "gwen", "pip", "archie", "didi")
 
 
+def tailor(c):
+    """在绑定前做最后一道手工装饰；坐标按身高归一化。"""
+    H = c.H
+    def oval(name, pos, size, color, bone="Head", roll=0):
+        c.add(sphere(name, tuple(v * H for v in pos), tuple(v * H for v in size),
+                     color, bone, 14, 8, rot=(0, 0, roll)))
+
+    def band(name, pos, size, color, bone="Spine1", roll=0):
+        c.add(rbox(name, tuple(v * H for v in pos), tuple(v * H for v in size),
+                   color, bone, bevel=min(size) * H * 0.28, rot=(0, 0, roll)))
+
+    # 原道具以躯干中线为原点，整组平移到握持位置；保持各零件间的相对位置。
+    offsets = {"nora": (-.22, 0, .020), "finn": (-.22, -.013, -.014),
+               "rose": (-.22, -.022, -.020), "hank": (-.274, -.043, -.072),
+               "ada": (.199, 0, -.013), "gwen": (-.22, -.005, -.010),
+               "pip": (-.22, 0, -.012)}
+    if c.id in offsets:
+        for obj in c.parts:
+            if obj.get("bind") in ("RightHand", "LeftHand") and not obj.name.startswith("hand"):
+                offset = Vector(offsets[c.id]) * H
+                for vertex in obj.data.vertices:
+                    vertex.co += offset
+
+    for side, sign in (("Left", 1), ("Right", -1)):
+        oval("welt", (sign * .070, .014, .024), (.050, .013, .068), "#554039", side + "Foot")
+        oval("thumb", (sign * .168, .253, .027), (.019, .027, .020), "#e8b298", side + "Hand", -sign * .38)
+
+    if c.id == "santa":
+        for i in range(7):
+            t = (i - 3) / 3
+            oval("beard_lock", (t * .125, .607 + .043 * t*t, .186 - .046 * t*t),
+                 (.029, .058, .021), "#eee3d1", roll=-t * .42)
+        band("buckle_inlay", (0, .322, .164), (.029, .018, .005), "#332a25")
+        for sign in (-1, 1):
+            oval("buckle_rivet", (sign * .030, .322, .161), (.004, .004, .004), "#d8b46a", "Spine1")
+    elif c.id == "nora":
+        for sign in (-1, 1):
+            oval("ribbon_loop", (.178 + sign * .023, .793, .114), (.028, .015, .013),
+                 "#a84454", roll=sign * .48)
+        oval("ribbon_knot", (.178, .793, .123), (.012, .013, .010), "#deb36f")
+        band("bookmark", (-.183, .251, .080), (.009, .028, .005), "#a84454", "RightHand")
+    elif c.id in ("finn", "rose"):
+        centers = [(-.20, .304, .036)] if c.id == "finn" else [
+            (-.22, .293, .040), (-.178, .305, .040), (-.20, .323, .040)]
+        for (x, y, z), color in zip(centers, ("#d98aa8", "#e7c15a", "#f4f0e8")):
+            for i in range(5):
+                a = math.tau * i / 5
+                oval("petal", (x + .018 * math.sin(a), y + .018 * math.cos(a), z + .011),
+                     (.012, .020, .009), color, "RightHand", -a)
+            oval("pollen", (x, y, z + .022), (.010, .010, .006), "#d8ac61", "RightHand")
+        if c.id == "rose":
+            for sign in (-1, 1):
+                oval("apron_bow", (sign * .030, .35, -.130), (.038, .018, .017),
+                     "#eacda9", "Spine1", sign * .48)
+    elif c.id == "hank":
+        for i in range(10):
+            a = i * math.tau / 10
+            oval("toque_fold", (.143 * math.cos(a), 1.015, .143 * math.sin(a)),
+                 (.059, .041, .059), "#fbf8f0")
+        for x in (-.046, .046):
+            for y in (.395, .446):
+                oval("apron_stud", (x, y, .134), (.007, .007, .005), "#a67c52", "Spine1")
+    elif c.id == "ada":
+        for y, z in ((.348, .136), (.406, .133), (.465, .127)):
+            oval("pearl", (0, y, z), (.009, .009, .006), "#f2ece0", "Spine1")
+        for sign in (-1, 1):
+            band("book_spine", (.20 + sign * .020, .252 + sign * .006, .082),
+                 (.053, .006, .007), "#d5b676", "LeftHand", .1 + sign * .1)
+    elif c.id == "gwen":
+        for i in range(4):
+            oval("winding", (-.20, .24 + i * .006, .035), (.024, .004, .024), "#ca887e", "RightHand")
+        band("tape", (-.063, .411, .125), (.020, .126, .010), "#ebd3a5", roll=-.10)
+        for i in range(5):
+            band("tape_mark", (-.065 + .002*i, .37 + .018*i, .131), (.010, .003, .004), "#684f45")
+    elif c.id == "pip":
+        band("scarf_end", (.042, .428, .137), (.048, .152, .019), "#2f6a4a", roll=.16)
+        for i in range(5):
+            oval("tassel", (.037 + i * .009, .345 + i * .0014, .139),
+                 (.004, .017, .005), "#98af87", "Spine1")
+        band("paper_fold", (-.20, .256, .050), (.004, .006, .043), "#c8b697", "RightHand")
+    elif c.id == "archie":
+        for sign in (-1, 1):
+            oval("cap_panel", (sign * .082, .909, -.018), (.109, .091, .176), "#724c40")
+        oval("cap_button", (0, 1.013, -.012), (.023, .012, .023), "#c49b68")
+        for sign in (-1, 1):
+            band("jumper_chevron", (sign * .021, .427, .133), (.050, .010, .009),
+                 "#eed2a2", roll=sign * .55)
+    elif c.id == "didi":
+        for i in range(9):
+            a = math.pi * (1.13 + .74 * i / 8)
+            oval("hood_scallop", (.222 * math.cos(a), .766 + .216 * math.sin(a), .036),
+                 (.030, .028, .024), "#b9514a")
+        for sign in (-1, 1):
+            band("frog_loop", (sign * .016, .415, .143), (.032, .009, .009), "#a33b3a", roll=sign * .22)
+        oval("toggle", (0, .415, .150), (.009, .016, .008), "#d2ae62", "Spine1", .3)
+
+
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
@@ -862,6 +963,7 @@ def main():
     for cid in ORDER:
         known = {obj.name for obj in bpy.data.objects}
         cast = BUILDERS[cid]()
+        tailor(cast)
         # 散落在场景里的零件（墨镜之类直接建出来的）也要并进身体。
         for obj in bpy.data.objects:
             if obj.name in known or obj.type != "MESH" or obj in cast.parts:
@@ -879,8 +981,10 @@ def main():
         print(f"{cid:8} H {cast.H:5.3f}  top {high:5.3f}  tris {tris:5d}  y {low:.3f}", flush=True)
 
     bpy.ops.object.select_all(action="SELECT")
-    bpy.ops.export_scene.gltf(
-        filepath=str(TMP),
+    with tempfile.TemporaryDirectory() as staging:
+        asset = Path(staging) / "characters.glb"
+        bpy.ops.export_scene.gltf(
+        filepath=str(asset),
         export_format="GLB",
         use_selection=True,
         export_apply=False,
@@ -889,13 +993,14 @@ def main():
         export_optimize_animation_size=False,
         export_skins=True,
         export_yup=False,
-    )
+        )
+        data = asset.read_bytes()
     OUT.mkdir(parents=True, exist_ok=True)
-    data = TMP.read_bytes()
     import gzip
     with gzip.open(OUT / "characters.glb.gz", "wb", compresslevel=6) as handle:
         handle.write(data)
     (OUT / "characters.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    bpy.context.preferences.filepaths.save_version = 0
     bpy.ops.wm.save_as_mainfile(filepath=str(ROOT / "tools" / "cast_source.blend"))
     print("GLB", len(data), "gz", (OUT / "characters.glb.gz").stat().st_size, flush=True)
 

@@ -536,6 +536,11 @@ def main():
     else:
         shutil.copyfile(TOWN, backup)
     layer["height"] = values
+    if __package__:
+        from .ring_road_stairs import bake
+    else:
+        from ring_road_stairs import bake
+    bake(layer, document, buffer)
     TOWN.write_text(json.dumps(town, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print("wrote", TOWN, "blocked", values.count(BLOCKED))
     for name, point in POINTS.items():

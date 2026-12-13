@@ -10,52 +10,52 @@
     "santa": {
       "height": 1.67,
       "top": 1.865,
-      "triangles": 18620
+      "triangles": 21872
     },
     "nora": {
       "height": 1.215,
       "top": 1.248,
-      "triangles": 17864
+      "triangles": 20052
     },
     "finn": {
       "height": 1.498,
       "top": 1.539,
-      "triangles": 17672
+      "triangles": 20340
     },
     "rose": {
       "height": 1.406,
       "top": 1.444,
-      "triangles": 19656
+      "triangles": 25068
     },
     "hank": {
       "height": 1.61,
       "top": 1.798,
-      "triangles": 17496
+      "triangles": 21620
     },
     "ada": {
       "height": 1.435,
       "top": 1.474,
-      "triangles": 16864
+      "triangles": 19160
     },
     "gwen": {
       "height": 1.415,
       "top": 1.454,
-      "triangles": 17080
+      "triangles": 20004
     },
     "pip": {
       "height": 1.29,
       "top": 1.325,
-      "triangles": 16416
+      "triangles": 19104
     },
     "archie": {
       "height": 1.06,
       "top": 1.089,
-      "triangles": 16312
+      "triangles": 18328
     },
     "didi": {
       "height": 0.88,
       "top": 0.9,
-      "triangles": 14992
+      "triangles": 18660
     }
   }
 }

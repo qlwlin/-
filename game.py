@@ -94,7 +94,7 @@ SCENES = {
         point("tree", "看看圣诞树", -6.15, -2.0, "tree"),
         point("square_decor", "装饰花坛", 7.1, 0.8, "decor"),
         point("nora_bench", "长椅 · 坐一会儿", 8.6, -6.6, "bench"),
-        door("flower", "进入花店", -30.16, -20.52, "flower", [-3.4, -3.2]),
+        door("flower", "进入花店", -30.16, -20.52, "flower", [3.53, -3.35]),
         door("bakery", "进入面包房", 20.72, -15.72, "bakery", [3.4, -3.2]),
         door("workshop", "进入手作坊", 2.4, 36.2, "workshop", [1.2, -2.2]),
         door("library", "进入图书馆", 20.72, 14.8, "library", [4.2, -3.0]),
@@ -111,7 +111,7 @@ SCENES = {
         point("finn", "芬恩", 3.40, 2.20, "npc"),
         point("rose", "萝丝 · 借缎带与布卷", 1.80, 0.60, "npc"),
         door("out", "回到室外", 3.53, -3.35, "town", [-30.9, -21.2]),
-        door("stairs", "上楼 · 诺拉家", 4.67, -1.07, "home", [4.5, 2.58], ladder=True),
+        door("stairs", "上楼 · 诺拉家", 1.65, 2.1, "home", [1.08, 2.1], ladder=True),
     ]),
     "home": room("home", "诺拉家 · 楼上住家", "flower", 1, False, [
         point("diary", "翻诺拉的练习本", -3.00, 1.50, "book"),
@@ -119,7 +119,7 @@ SCENES = {
         point("wardrobe", "试穿居民的衣服", -3.40, -2.80, "cabinet"),
         point("home_plant", "浇水 · 窗台花盆", -4.60, 3.10, "plant"),
         point("photos", "看看走廊相框", 0.10, -3.40, "painting"),
-        door("stairs", "下楼 · 花店", 4.50, 2.58, "flower", [4.67, -0.60]),
+        door("stairs", "下楼 · 花店", 1.08, 2.1, "flower", [1.65, 2.1]),
     ]),
     "bakery": room("bakery", "汉克的面包房", "bakery", 0, False, [
         point("dough", "分出小块面团", -2.10, 1.05, "table"),
@@ -161,7 +161,7 @@ SCENES = {
     ]),
     "night_flower": room("night_flower", "夜潜 · 一楼花店", "flower", 0, True, [
         door("chimney_out", "爬回烟囱 · 离开", -6.64, 5.36, "town", [-30.9, -19.9], ladder=True),
-        door("stairs", "上楼 · 走廊", 4.67, -1.07, "night_home", [4.5, 2.58]),
+        door("stairs", "上楼 · 走廊", 1.65, 2.1, "night_home", [1.08, 2.1]),
         point("hide_counter", "躲到柜台后", 2.90, -2.60, "hide"),
         point("hide_shelf", "躲到花架后", -1.75, -3.40, "hide"),
         point("hide_rack", "躲到植物架后", -7.00, 0.20, "hide"),
@@ -169,7 +169,7 @@ SCENES = {
         point("creak", "响地板", 0.00, 0.00, "creak"),
     ]),
     "night_home": room("night_home", "夜潜 · 诺拉的卧室", "flower", 1, True, [
-        door("stairs", "下楼 · 花店", 4.50, 2.58, "night_flower", [4.67, -0.60]),
+        door("stairs", "下楼 · 花店", 1.08, 2.1, "night_flower", [1.65, 2.1]),
         point("bed", "诺拉睡着了", 2.27, 2.67, "bed"),
         point("bedside", "按住两秒 · 放邀请卡", 2.60, 0.30, "table"),
         point("hide_wardrobe", "躲入衣柜", -3.40, -2.20, "hide"),
@@ -685,6 +685,10 @@ def act(p, data, ai=None, now=None):
         advance(p)
         return
     if obj.get("dest"):
+        if key == "stairs" and scene["map"] == "flower":
+            foot = elevation("flower", scene["level"], *p["position"])
+            need(foot is not None and foot >= 3.1 and nearby(p, obj, .85),
+                 "先沿木楼梯走到二楼梯口。")
         need(not p["hiding"], "先从藏身处出来。")
         need(not blocked(p), "圣诞老人！圣诞老人！我要礼物！戴上墨镜就能脱身。")
         if key in ("up", "stairs") and obj.get("ladder"):

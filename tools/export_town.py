@@ -60,6 +60,7 @@ def cli():
     arg.add_argument("--source", required=True, type=Path)
     arg.add_argument("--output", required=True, type=Path)
     arg.add_argument("--nav-only", action="store_true")
+    arg.add_argument("--wood-library", type=Path, help="花店楼板使用的木材库 .blend")
     return arg.parse_args(sys.argv[sys.argv.index("--") + 1:])
 
 
@@ -398,11 +399,21 @@ def inside_nav(scene, key):
                            skip=("stair", "baluster", "railing", "rail", "carpet", "rug"))
     if key != "flower":
         return [primary]
-    # 二楼阁楼：地板高度固定 3.55 米，楼梯口那一块是挑空。
+    # 一楼网格沿真实踏面转弯上升，二楼只在有楼板的位置落脚。
+    treads = [o for o in objects if o.name.startswith(("Stair_A_Tread_", "Stair_B_Tread_"))
+              or o.name == "Stair_Landing"]
+    assert len(treads) == 21
+    steps = surface_tree(treads)
+    for i in range(len(primary["height"])):
+        x = primary["origin"][0] + i % primary["columns"] * primary["step"]
+        y = primary["origin"][1] + i // primary["columns"] * primary["step"]
+        hit = steps.ray_cast((x, y, 4), (0, 0, -1))[0]
+        if hit is not None:
+            primary["height"][i] = round(hit.z * 100)
+    deck = surface_tree([o for o in objects if o.name.startswith(("Loft_Floor_", "Loft_Plank_"))])
     def upper_floor(x, y):
-        if 1.38 < x < 1.53 and 2.65 < y < 4.12:
-            return None
-        return 3.55
+        hit = deck.ray_cast((x, y, 4), (0, 0, -1))[0]
+        return hit.z if hit is not None else None
     upper = IW.build_nav(objects, (-4.86, 5.05, -4.08, 3.99), .18, upper_floor,
                          skip=("stair", "baluster", "railing", "rail", "carpet", "rug"))
     return [primary, upper]
@@ -467,9 +478,11 @@ def info(scene,key):
          "view":[round(angle.x,4),round(angle.z,4),round(-angle.y,4)],
          "span":round(camera.data.ortho_scale,3)}
     if key=="flower":
-        low=nearest(levels[0],(4.42,-.78))
-        high=nearest(levels[1],(4.41,2.64))
+        low=nearest(levels[0],(1.65,2.1))
+        high=nearest(levels[1],(1.08,2.1))
         out["stairs"]=[low,high]
+        out["loftSlabs"] = [[*rectangle(o), bounds(o)[0][2]] for o in scene.objects
+                            if o.name.startswith("Loft_Floor_") and o.type == "MESH"]
     lamps=[o for o in scene.objects if o.type=="LIGHT" and o.data.type in {"POINT","AREA"}]
     out["lamps"]=[{"position":[o.location.x,o.location.y,o.location.z],
                    "color":list(o.data.color),"energy":float(o.data.energy)}
@@ -532,6 +545,27 @@ def layer(obj,key):
     if key == "flower":
         return "Upper" if obj.name.startswith(UPPER) else "Lower"
     return "Model"
+
+
+def loft_wood(objects, library):
+    # 材质库的橡木和胡桃木用程序纹理，glTF 不执行 Blender 节点。
+    # 保留其粗糙度和木色，木纹使用原工程打包的地板图。
+    with bpy.data.libraries.load(str(library), link=False) as (source, dest):
+        dest.materials = ["TS_wood_oak", "TS_wood_walnut"]
+    oak, walnut = dest.materials
+    for mat, image in ((oak, "floor_1.jpg"), (walnut, "floor_3.jpg")):
+        shader = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+        tex = mat.node_tree.nodes.new("ShaderNodeTexImage")
+        tex.image = bpy.data.images[image]
+        uv = mat.node_tree.nodes.new("ShaderNodeUVMap")
+        uv.uv_map = "UVMap"
+        mat.node_tree.links.new(uv.outputs["UV"], tex.inputs["Vector"])
+        mat.node_tree.links.new(tex.outputs["Color"], shader.inputs["Base Color"])
+    for obj in objects:
+        if obj.name.startswith(("Loft_Plank_", "Loft_Floor_")):
+            obj.data = obj.data.copy()
+            obj.data.materials[0] = walnut if "Walnut" in obj.data.materials[0].name else oak
+    ensure_uvs([o for o in objects if o.name.startswith(("Loft_Plank_", "Loft_Floor_"))])
 
 
 def bake_static_scene(original, wanted, key):
@@ -622,6 +656,8 @@ def export(key,args):
     if not args.nav_only:
         world=key=="town"
         meshes=[o for o in original.objects if prepared(o,world)]
+        if key == "flower" and args.wood_library:
+            loft_wood(meshes, args.wood_library)
         descriptor["missingTextures"]=restore_textures(meshes,args.source/"textures")
         if world:
             ensure_uvs(meshes)

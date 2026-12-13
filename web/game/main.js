@@ -138,6 +138,8 @@ class App {
     this.guardCone = null;
     this.raycaster = new THREE.Raycaster();
     this.yaw = 2.5; this.pitch = .42; this.dist = 3.6;
+    // 渲染分辨率系数：卡顿时下调、流畅后回升，高分屏核显不必手动降画质。
+    this.renderScale = 1; this.frameCost = 0; this.scaleCooldown = 0;
     this.position = [0, 0]; this.foot = 0; this.stepLift = 0;
     this.jumpY = 0; this.jumpVel = 0;
     this.walkTime = 0; this.last = 0; this.moving = false;
@@ -441,14 +443,15 @@ class App {
     for (const key of ["flower", "bakery", "workshop", "library", "community"]) {
       try {
         const data = await this.getData(key);
-        this.getModel(data.asset, false).catch(() => {});
+        await this.getModel(data.asset, false);
       } catch {}
     }
   }
 
   async switchScene(sceneId, position) {
     const info = this.state.world.scenes[sceneId];
-    if (this.currentMap === info.map && this.currentLevel === info.level) {
+    if (this.currentMap === info.map) {
+      this.currentLevel = info.level;
       this.setNav(info, position);
       return;
     }
@@ -463,14 +466,10 @@ class App {
       this.currentModel = model;
       this.currentMap = info.map;
       this.currentLevel = info.level;
-      if (info.map === "flower") {
-        model.traverse(node => {
-          if (node.name.startsWith("Upper_")) node.visible = info.level === 1;
-          if (node.name.startsWith("Lower_")) node.visible = info.level === 0;
-        });
-      }
       this.currentData = data;
       this.setNav(info, position);
+      this.syncMarkers(this.state.world.objects);
+      this.syncFigures(this.state);
       this.resize();
     } catch (error) { this.fatal(error.message); return; }
     $("loading").hidden = true;
@@ -532,7 +531,19 @@ class App {
         this.lighting.add(fill);
       }
     }
-    for (const lamp of (this.currentData?.lamps || [])) {
+    const lamps = this.currentData?.lamps || [];
+    // 室内保留主灯，再优先覆盖尚未照亮的位置，避免舞台或柜台的邻灯重复占用着色开销。
+    const selected = [];
+    if (!town) {
+      const pool = [...lamps];
+      const weight = lamp => lamp.energy * Math.min(1, ...selected.map(other =>
+        lamp.position.reduce((d, x, i) => d + (x - other.position[i]) ** 2, 0) / 36));
+      while (pool.length && selected.length < 3) {
+        pool.sort((a, b) => weight(b) - weight(a));
+        selected.push(pool.shift());
+      }
+    }
+    for (const lamp of (town ? lamps : selected)) {
       const energy = night ? lamp.energy * .9 : lamp.energy * (town ? .35 : .6);
       const light = new THREE.PointLight(new THREE.Color().setRGB(...lamp.color), clamp(energy * .055, 0, 30), 13);
       light.position.set(lamp.position[0], lamp.position[2], -lamp.position[1]);
@@ -766,6 +777,7 @@ class App {
     const rows = [];
     for (const obj of objects) {
       const d = Math.hypot(obj.x - this.position[0], obj.y - this.position[1]);
+      if (obj.id === "stairs" && this.currentMap === "flower" && (d > .85 || this.foot < 3.1)) continue;
       if (d <= REACH) rows.push({obj, d});
     }
     rows.sort((a, b) => a.d - b.d);
@@ -1134,6 +1146,14 @@ class App {
     }
     const target = pivot.clone().addScaledVector(dir, best).add(shoulder);
     this.camera.position.lerp(target, Math.min(1, dt * 18));
+    // 楼板在一楼也可见，镜头不得从下方穿到板面上。
+    if (this.currentMap === "flower" && this.currentLevel === 0) {
+      const camera = this.camera.position;
+      for (const [x0,y0,x1,y1,bottom] of this.currentData.loftSlabs || []) {
+        if (pivotY <= bottom && x0 <= camera.x && camera.x <= x1 && y0 <= -camera.z && -camera.z <= y1)
+          camera.y = Math.min(camera.y, bottom - .16);
+      }
+    }
     const look = pivot.clone().addScaledVector(dir, -4).add(shoulder);
     this.camera.lookAt(look);
   }
@@ -1175,6 +1195,7 @@ class App {
     const dt = this.last ? Math.min((time - this.last) / 1000, .05) : 0;
     this.last = time;
     if (!this.state || $("game-screen").hidden) return;
+    this.govern(dt);
     if (this.holding) {
       const held = (performance.now() - this.holdStart) / 1000;
       $("hold-progress").firstElementChild.style.width = Math.min(100, held / 2 * 100) + "%";
@@ -1189,9 +1210,24 @@ class App {
       this.action("tick", {});
     }
   }
+  // 帧时间超标就降一档渲染分辨率，连续富余再慢慢升回来；升降都留冷却，避免来回抖。
+  govern(dt) {
+    this.frameCost = this.frameCost ? this.frameCost * .92 + dt * .08 : dt;
+    this.scaleCooldown -= dt;
+    if (this.scaleCooldown > 0) return;
+    if (this.frameCost > .026 && this.renderScale > .6) {
+      this.renderScale = Math.max(.6, this.renderScale - .15);
+      this.scaleCooldown = 1.2;
+      this.resize();
+    } else if (this.frameCost < .013 && this.renderScale < 1) {
+      this.renderScale = Math.min(1, this.renderScale + .05);
+      this.scaleCooldown = 2.5;
+      this.resize();
+    }
+  }
   resize() {
     const canvas = $("scene");
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5) * this.renderScale);
     this.renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
     this.camera.aspect = Math.max(.3, canvas.clientWidth / Math.max(1, canvas.clientHeight));
     this.camera.updateProjectionMatrix();

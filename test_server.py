@@ -23,6 +23,40 @@ class RuleFlow(unittest.TestCase):
         self.now += 1.0
         game.act(self.p, dict(action=action, **data), now=self.now)
 
+    def test_ring_road_stairs_round_trip(self):
+        for x in (37.8, 39.57, 40.2):
+            with self.subTest(x=x):
+                self.p.update(alias="旅人", glasses=True, position=[x, 3.0],
+                              foot=game.elevation("town", 0, x, 3.0))
+                route = [round(3.0 - i * .24, 2) for i in range(123)]
+                for y in route:
+                    self.do("move", position=[x, y])
+                self.assertGreater(self.p["foot"], 8.5)
+                for y in reversed(route):
+                    self.do("move", position=[x, y])
+                self.assertLess(self.p["foot"], .8)
+
+    def test_flower_stairs_round_trip(self):
+        self.p.update(alias="旅人", glasses=True)
+        self.hit("flower")
+        floor = [3.53, -3.35]
+        self.assertEqual(self.p["position"], floor)
+        route = [[4.67, -3.35], [4.67, -2.7], [4.67, -2.1], [4.67, -1.5], [4.67, -.9]]
+        route += [[4.67, y] for y in (-.7, -.45, -.2, .05, .3, .55, .8, 1.05, 1.3, 1.55, 1.8, 2.1)]
+        route += [[x, 2.1] for x in (4.46, 4.15, 3.87, 3.62, 3.37, 3.12, 2.87, 2.62, 2.37, 2.12, 1.87, 1.65)]
+        for pos in route:
+            self.do("move", position=pos)
+        self.assertGreater(self.p["foot"], 3.5)
+        self.do("interact", target="stairs")
+        self.assertEqual(self.p["scene"], "home")
+        self.do("move", position=[.8, 2.1])
+        self.assertAlmostEqual(self.p["foot"], 3.56, places=2)
+        self.assertIsNone(game.elevation("flower", 1, 2.4, 2.1))
+        self.do("interact", target="stairs")
+        for pos in reversed(route):
+            self.do("move", position=pos)
+        self.assertEqual((self.p["scene"], self.p["foot"]), ("flower", 0))
+
     def hit(self, key, **data):
         obj = next(o for o in game.objects(self.p) if o["id"] == key)
         scene = game.SCENES[self.p["scene"]]
