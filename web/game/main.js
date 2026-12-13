@@ -7,6 +7,8 @@ const clamp = (x, a, b) => Math.max(a, Math.min(x, b));
 const REACH = 1.9;
 const JUMP_SPEED = 5.1;
 const GRAVITY = 15;
+// 实体化的门槛：图书馆与面包房之间通往广场的豁口矮栏，走路过不去，跳起来才能越过。
+const THRESHOLDS = [{x1: 11.72, y1: -1.15, x2: 12.28, y2: 0.65, h: 0.44}];
 const DEFAULT_BINDS = {up:"KeyW",down:"KeyS",left:"KeyA",right:"KeyD",jump:"Space",sprint:"ShiftLeft",pickup:"KeyE",talk:"KeyF",tasks:"KeyV",map:"KeyM",settings:"KeyC",hide:"KeyH",slot1:"F1",slot2:"F2",slot3:"F3",slot4:"F4",slot5:"F5",slot6:"F6"};
 const BIND_ORDER = Object.keys(DEFAULT_BINDS);
 const BIND_CODE = /^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-2])|Shift(Left|Right)|Space)$/;
@@ -902,22 +904,25 @@ class App {
     if (foot !== undefined && Math.abs(height - foot) > 1.8) return null;
     return height;
   }
-  free(x, y, foot) {
-    // 网格已经按身体体积算过实体（墙、家具、围栏都挡），所以这里只确认落点本身能站。
-    // 再加一圈探针反而会把窄路、门洞判死：站在门里往外走，探针会落进两侧门框。
-    return this.walkable(x, y, foot) !== null;
+  thresholdAt(x, y) {
+    if (this.state?.progress?.scene !== "town") return null;
+    for (const t of THRESHOLDS) {
+      if (x >= t.x1 && x <= t.x2 && y >= t.y1 && y <= t.y2) return t;
+    }
+    return null;
+  }
+  entryBlocked(px, py) {
+    const t = this.thresholdAt(px, py);
+    // 只有跳得比门槛高才能越过；在地面时它和墙一样过不去。
+    if (t && this.jumpY < t.h - 0.06) return true;
+    return this.walkable(px, py, this.foot) === null;
   }
   tryStep(dx, dy) {
     const [x, y] = this.position;
-    const next = this.walkable(x + dx, y + dy, this.foot);
-    if (next === null || !this.free(x + dx, y + dy, this.foot)) {
-      const sideX = this.walkable(x + dx, y, this.foot);
-      if (sideX !== null && this.free(x + dx, y, this.foot)) { dy = 0; }
-      else {
-        const sideY = this.walkable(x, y + dy, this.foot);
-        if (sideY !== null && this.free(x, y + dy, this.foot)) { dx = 0; }
-        else return false;
-      }
+    if (this.entryBlocked(x + dx, y + dy)) {
+      if (!this.entryBlocked(x + dx, y)) { dy = 0; }
+      else if (!this.entryBlocked(x, y + dy)) { dx = 0; }
+      else return false;
     }
     if (Math.abs(dx) + Math.abs(dy) < 1e-4) return false;
     const height = this.walkable(x + dx, y + dy, this.foot);
@@ -1005,6 +1010,16 @@ class App {
       this.jumpVel -= GRAVITY * dt;
       this.jumpY = Math.max(0, this.jumpY + this.jumpVel * dt);
       if (this.jumpY === 0) this.jumpVel = 0;
+    }
+    // 落地时正好落在门槛里：推到最近的边外，避免站在门槛模型中间。
+    if (!this.jumpY && !this.jumpVel) {
+      const t = this.thresholdAt(...this.position);
+      if (t) {
+        const [px, py] = this.position;
+        const gaps = [[px - t.x1, t.x1 - 0.03, py], [t.x2 - px, t.x2 + 0.03, py], [py - t.y1, px, t.y1 - 0.03], [t.y2 - py, px, t.y2 + 0.03]];
+        gaps.sort((a, b) => a[0] - b[0]);
+        this.position = [gaps[0][1], gaps[0][2]];
+      }
     }
     this.stepLift = Math.max(0, (this.stepLift || 0) - dt * 3.2);
     this.avatar.position.set(this.position[0], this.foot + this.jumpY, -this.position[1]);
