@@ -180,7 +180,6 @@ class App {
     document.querySelectorAll("[data-i18n-aria]").forEach(el => { el.setAttribute("aria-label", this.t(el.dataset.i18nAria)); });
     document.title = this.t("ui.title");
     this.syncSoundLabel();
-    this.syncJumpHint();
   }
 
   // 声音按钮的文字跟着开关状态走；换语言时也要重新刷一次。
@@ -188,14 +187,6 @@ class App {
     const button = $("game-sound");
     if (!button) return;
     button.textContent = this.musicOn ? this.t("ui.sound-on") : this.t("ui.sound-off");
-  }
-
-  // 左下角的跳跃徽标显示当前绑定的键；在设置里改键后跟着更新。
-  syncJumpHint() {
-    const key = $("jump-key");
-    if (!key) return;
-    const code = this.bindings().jump;
-    key.textContent = code === "Space" ? "空格" : this.keyLabel(code);
   }
 
   // ---------- 登录与模式 ----------
@@ -1424,7 +1415,6 @@ class App {
       row.onclick = () => { this.bindingFor = id; row.innerHTML = labels[id] + " <b>按新键…</b>"; };
       board.append(row);
     }
-    this.syncJumpHint();
   }
   keyLabel(code) {
     if (!code) return "";

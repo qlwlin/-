@@ -68,8 +68,6 @@ h1,h2,h3{font-weight:600;margin:.4em 0}
 .hotbar button i{font-style:normal;font-size:19px;display:block}
 .hotbar button em{font-style:normal;font-size:9px;display:block;white-space:nowrap;overflow:hidden}
 .hotbar .num{position:absolute;top:1px;left:4px;font-size:8px;color:#7d735d}
-.jump-hint{position:absolute;bottom:18px;left:18px;display:flex;align-items:center;gap:6px;background:#1c2824c9;color:#e6dcc2;font-size:11px;padding:6px 10px;border:1px solid #6f7561;border-radius:6px;pointer-events:none}
-.jump-hint kbd{display:inline-block;min-width:34px;text-align:center;background:#e0d5b9;color:#41403a;border:1px solid #8c4c42;border-radius:4px;box-shadow:0 2px 0 #17211f99;padding:2px 8px;font:inherit;font-size:10px;line-height:1.2}
 .carry{position:absolute;bottom:76px;right:18px;background:#e0d5b9;padding:6px 10px;font-size:12px;display:flex;gap:8px;align-items:center}
 .carry button{padding:2px 8px;font-size:11px}
 .dialogue{position:absolute;bottom:162px;left:50%;transform:translateX(-50%);display:flex;gap:12px;align-items:center;background:#efe6cf;border-top:3px solid var(--wine);box-shadow:5px 5px 0 #17211f66;padding:12px 18px;max-width:min(640px,86vw);min-width:300px}

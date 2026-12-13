@@ -84,19 +84,19 @@ SCENES = {
         point("save3", "结冰池塘 · 挂画三", 35.65, 37.85, "painting", slot=3),
         point("glasses", "拿起旧墨镜", 20.0, 25.5, "glasses"),
         point("kids", "皮普、阿奇、迪迪", 7.0, -5.0, "kids"),
-        point("nora_park", "长椅 · 坐一会儿", 33.2, 33.3, "bench"),
+        point("nora_park", "长椅 · 坐一会儿", 29.0, 33.0, "bench"),
         point("picnic", "装饰野餐桌", 27.0, 36.0, "decor"),
         point("birds", "喂小鸟", 32.5, 37.0, "bird"),
         point("puddle", "踩结冰水洼", 24.0, 30.5, "puddle"),
-        point("carousel", "投币 · 旋转木马", 0.0, -2.0, "carousel"),
-        point("well", "捞一枚硬币 · 许愿井", 5.66, 4.6, "well"),
-        point("notice", "读公告板", -7.19, 3.2, "notice"),
-        point("tree", "看看圣诞树", -6.15, -2.0, "tree"),
-        point("square_decor", "装饰花坛", 7.1, 0.8, "decor"),
+        point("carousel", "投币 · 旋转木马", 3.9, 0.5, "carousel"),
+        point("well", "捞一枚硬币 · 许愿井", -3.4, -4.9, "well"),
+        point("notice", "读公告板", 10.2, -4.2, "notice"),
+        point("tree", "看看圣诞树", 20.4, 5.3, "tree"),
+        point("square_decor", "装饰花坛", 5.6, 0.8, "decor"),
         point("nora_bench", "长椅 · 坐一会儿", 8.6, -6.6, "bench"),
         door("flower", "进入花店", -30.16, -20.52, "flower", [-3.4, -3.2]),
         door("bakery", "进入面包房", 20.72, -15.72, "bakery", [3.4, -3.2]),
-        door("workshop", "进入手作坊", -5.2, -9.8, "workshop", [1.2, -2.2]),
+        door("workshop", "进入手作坊", 2.4, 36.2, "workshop", [1.2, -2.2]),
         door("library", "进入图书馆", 20.72, 14.8, "library", [4.2, -3.0]),
         door("community", "进入社区中心", -8.08, 1.3, "community", [0.0, -4.4]),
         door("chimney", "后院烟囱 · 夜里送卡", -30.9, -19.0, "night_flower", [-6.64, 5.36], ladder=True),
@@ -138,7 +138,7 @@ SCENES = {
         point("pliers", "接灯线 · 钳子盒", 3.15, 1.80, "tool"),
         point("scraps", "拿彩旗 · 碎布筐", 3.45, -0.40, "basket"),
         point("gwen", "格温", 0.80, 1.80, "npc"),
-        door("out", "回到室外", 1.57, -2.74, "town", [-5.2, -11.2]),
+        door("out", "回到室外", 1.57, -2.74, "town", [2.4, 34.9]),
     ]),
     "library": room("library", "艾达的图书馆", "library", 0, False, [
         point("thread", "借线 · 还书车", 2.30, -1.90, "cart"),
@@ -179,7 +179,7 @@ SCENES = {
     ]),
 }
 
-NORA_SPOTS = {"square": (6.4, -5.2), "park": (33.2, 33.3), "flower": (2.15, -0.77)}
+NORA_SPOTS = {"square": (8.0, -6.0), "park": (30.0, 33.5), "flower": (2.15, -0.77)}
 NORA_TOWN_LABEL = {"square": "广场", "park": "公园", "flower": "花店"}
 
 
@@ -277,11 +277,11 @@ def objects(p):
     result = [deepcopy(obj) for obj in scene["objects"] if not (obj["id"] in COLLECTIBLES and obj["id"] in picked)]
     spot = nora_scene(p)
     if spot == "square" and p["scene"] == "town":
-        result.append(point("nora", "诺拉 · 聊一聊", *stand_spot("town", 0, *NORA_SPOTS["square"]), "npc"))
+        result.append(point("nora", "诺拉 · 聊一聊", *NORA_SPOTS["square"], "npc"))
     elif spot == "park" and p["scene"] == "town":
-        result.append(point("nora", "诺拉 · 聊一聊", *stand_spot("town", 0, *NORA_SPOTS["park"]), "npc"))
+        result.append(point("nora", "诺拉 · 聊一聊", *NORA_SPOTS["park"], "npc"))
     elif spot == "flower" and p["scene"] == "flower":
-        result.append(point("nora", "诺拉 · 聊一聊", *stand_spot("flower", 0, *NORA_SPOTS["flower"]), "npc"))
+        result.append(point("nora", "诺拉 · 聊一聊", *NORA_SPOTS["flower"], "npc"))
     if p["scene"] == "town" and not p["ending"] and p["phase"] != "night":
         result.append(point("kids", "皮普、阿奇、迪迪", 7.0, -5.0, "kids"))
     if p.get("dropped") and p["dropped"]["scene"] == p["scene"]:
@@ -447,14 +447,6 @@ def nearest_stand(map_id, level, x, y, radius=3.0):
     return best[1], best[2]
 
 
-def stand_spot(map_id, level, x, y):
-    """NPC 的站位：落在实体格里就挪到最近能站的地方，别让人物卡进喷泉或树里。"""
-    if elevation(map_id, level, x, y) is not None:
-        return [x, y]
-    spot = nearest_stand(map_id, level, x, y, 3.2)
-    return [round(spot[0], 2), round(spot[1], 2)] if spot else [x, y]
-
-
 def view(p):
     settle(p)
     g = guard(p)
@@ -600,11 +592,8 @@ def act(p, data, ai=None, now=None):
         if p.get("foot") is None:
             p["foot"] = height
         distance = math.dist(p["position"], pos)
-        sprint = bool(data.get("sprint"))
-        speed = (SPEED_RUN if sprint else SPEED_WALK) * (0.72 if p["carrying"] else 1.0)
-        # 公网延迟高时，客户端会先走再补报位置。放宽这一步的距离，避免慢链路被判“走太快”后把人弹回去。
-        elapsed = now - p["last_move"] if p.get("last_move") else 1.0
-        allowed = max(1.5, min(12.0, elapsed * speed * 2.0 + 1.0))
+        speed = (SPEED_RUN if p.get("sprint") else SPEED_WALK) * (0.72 if p["carrying"] else 1.0)
+        allowed = max(.25, min(3.0, (now - p["last_move"]) * speed * 1.35))
         need(distance <= allowed + .18, "走慢一点。")
         p["position"], p["foot"], p["last_move"] = pos, height, now
         if p["scene"].startswith("night_"):
