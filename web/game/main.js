@@ -5,7 +5,11 @@ import { Navigation } from "/game/navigation.js";
 const $ = id => document.getElementById(id);
 const clamp = (x, a, b) => Math.max(a, Math.min(x, b));
 const REACH = 1.9;
-const DEFAULT_BINDS = {up:"KeyW",down:"KeyS",left:"KeyA",right:"KeyD",sprint:"ShiftLeft",pickup:"KeyE",talk:"KeyF",tasks:"KeyV",map:"KeyM",settings:"KeyC",hide:"KeyH",slot1:"F1",slot2:"F2",slot3:"F3",slot4:"F4",slot5:"F5",slot6:"F6"};
+const JUMP_SPEED = 5.1;
+const GRAVITY = 15;
+// 实体化的门槛：图书馆与面包房之间通往广场的豁口矮栏，走路过不去，跳起来才能越过。
+const THRESHOLDS = [{x1: 11.72, y1: -1.15, x2: 12.28, y2: 0.65, h: 0.44}];
+const DEFAULT_BINDS = {up:"KeyW",down:"KeyS",left:"KeyA",right:"KeyD",jump:"Space",sprint:"ShiftLeft",pickup:"KeyE",talk:"KeyF",tasks:"KeyV",map:"KeyM",settings:"KeyC",hide:"KeyH",slot1:"F1",slot2:"F2",slot3:"F3",slot4:"F4",slot5:"F5",slot6:"F6"};
 const BIND_ORDER = Object.keys(DEFAULT_BINDS);
 const BIND_CODE = /^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-2])|Shift(Left|Right)|Space)$/;
 const MUSIC_FILES = {day:"白日散步", hearth:"炉边", night:"雪夜", show:"木偶戏", quiet:"安静"};
@@ -135,6 +139,7 @@ class App {
     this.raycaster = new THREE.Raycaster();
     this.yaw = 2.5; this.pitch = .42; this.dist = 3.6;
     this.position = [0, 0]; this.foot = 0; this.stepLift = 0;
+    this.jumpY = 0; this.jumpVel = 0;
     this.walkTime = 0; this.last = 0; this.moving = false;
     this.lastMoveSent = 0;
     this.holdStart = 0;
@@ -899,22 +904,25 @@ class App {
     if (foot !== undefined && Math.abs(height - foot) > 1.8) return null;
     return height;
   }
-  free(x, y, foot) {
-    // 网格已经按身体体积算过实体（墙、家具、围栏都挡），所以这里只确认落点本身能站。
-    // 再加一圈探针反而会把窄路、门洞判死：站在门里往外走，探针会落进两侧门框。
-    return this.walkable(x, y, foot) !== null;
+  thresholdAt(x, y) {
+    if (this.state?.progress?.scene !== "town") return null;
+    for (const t of THRESHOLDS) {
+      if (x >= t.x1 && x <= t.x2 && y >= t.y1 && y <= t.y2) return t;
+    }
+    return null;
+  }
+  entryBlocked(px, py) {
+    const t = this.thresholdAt(px, py);
+    // 只有跳得比门槛高才能越过；在地面时它和墙一样过不去。
+    if (t && this.jumpY < t.h - 0.06) return true;
+    return this.walkable(px, py, this.foot) === null;
   }
   tryStep(dx, dy) {
     const [x, y] = this.position;
-    const next = this.walkable(x + dx, y + dy, this.foot);
-    if (next === null || !this.free(x + dx, y + dy, this.foot)) {
-      const sideX = this.walkable(x + dx, y, this.foot);
-      if (sideX !== null && this.free(x + dx, y, this.foot)) { dy = 0; }
-      else {
-        const sideY = this.walkable(x, y + dy, this.foot);
-        if (sideY !== null && this.free(x, y + dy, this.foot)) { dx = 0; }
-        else return false;
-      }
+    if (this.entryBlocked(x + dx, y + dy)) {
+      if (!this.entryBlocked(x + dx, y)) { dy = 0; }
+      else if (!this.entryBlocked(x, y + dy)) { dx = 0; }
+      else return false;
     }
     if (Math.abs(dx) + Math.abs(dy) < 1e-4) return false;
     const height = this.walkable(x + dx, y + dy, this.foot);
@@ -943,6 +951,14 @@ class App {
     const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
     const length = Math.hypot(forward, right);
     return [(-s * forward + c * right) / length, (c * forward + s * right) / length];
+  }
+  startJump() {
+    // 只有踩在地面上才能起跳，空中不能二段跳；过场、旋转木马和场景未加载时也不响应。
+    if (!this.nav || this.jumpY > 0 || this.jumpVel) return;
+    if (this.state?.progress?.cutscene_at && !this.state?.progress?.ending) return;
+    const ride = this.state?.progress?.carousel_at;
+    if (ride && (Date.now() / 1000 - ride) < 7 && this.state.progress.scene === "town") return;
+    this.jumpVel = JUMP_SPEED;
   }
   updateMovement(dt) {
     // 走路不跟网络请求绑在一起。公网往返要几百毫秒，若用 busy 卡住，人就会一顿一顿，甚至完全迈不开步。
@@ -989,8 +1005,24 @@ class App {
     }
     this.moving = moved;
     if (moved) this.walkTime += dt * (this.sprinting ? 15 : 11);
+    // 空格起跳后沿抛物线上升再落下；高度叠加在地面高度之上，上台阶、下坡都不受影响。
+    if (this.jumpY > 0 || this.jumpVel) {
+      this.jumpVel -= GRAVITY * dt;
+      this.jumpY = Math.max(0, this.jumpY + this.jumpVel * dt);
+      if (this.jumpY === 0) this.jumpVel = 0;
+    }
+    // 落地时正好落在门槛里：推到最近的边外，避免站在门槛模型中间。
+    if (!this.jumpY && !this.jumpVel) {
+      const t = this.thresholdAt(...this.position);
+      if (t) {
+        const [px, py] = this.position;
+        const gaps = [[px - t.x1, t.x1 - 0.03, py], [t.x2 - px, t.x2 + 0.03, py], [py - t.y1, px, t.y1 - 0.03], [t.y2 - py, px, t.y2 + 0.03]];
+        gaps.sort((a, b) => a[0] - b[0]);
+        this.position = [gaps[0][1], gaps[0][2]];
+      }
+    }
     this.stepLift = Math.max(0, (this.stepLift || 0) - dt * 3.2);
-    this.avatar.position.set(this.position[0], this.foot, -this.position[1]);
+    this.avatar.position.set(this.position[0], this.foot + this.jumpY, -this.position[1]);
     if (this.character) {
       // 走路时抬脚：迈步的起伏 + 上台阶时额外抬高一点，跨过台阶不再穿模。
       const stride = moved ? Math.abs(Math.sin(this.walkTime)) * .07 : 0;
@@ -1180,10 +1212,11 @@ class App {
       }
       if (typing) return;
       const b = this.bindings();
-      if (["KeyW","KeyA","KeyS","KeyD","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(event.code)) event.preventDefault();
+      if (["KeyW","KeyA","KeyS","KeyD","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space"].includes(event.code)) event.preventDefault();
       if ($("game-screen").hidden) return;
       this.keys.add(event.code);
       if (event.repeat) return;
+      if (event.code === b.jump) this.startJump();
       if (event.code === b.pickup) { this.interact(); this.beginHold(); }
       if (event.code === b.talk) { const best = this.candidates()[0]; if (best?.obj.id === "nora") { $("chat-box").hidden = !$("chat-box").hidden; $("chat-input").focus(); } }
       if (event.code === b.tasks) this.togglePanel("task-panel");
@@ -1389,7 +1422,7 @@ class App {
     $("volume-label").textContent = Math.round(this.prefs.volume * 100) + "%";
     const board = $("bind-list");
     board.replaceChildren();
-    const labels = {up:"前进",down:"后退",left:"左移",right:"右移",sprint:"加速",pickup:"互动",talk:"对话",tasks:"任务",map:"地图",settings:"设置",hide:"躲藏",slot1:"物品1",slot2:"物品2",slot3:"物品3",slot4:"物品4",slot5:"物品5",slot6:"物品6"};
+    const labels = {up:"前进",down:"后退",left:"左移",right:"右移",jump:"跳跃",sprint:"加速",pickup:"互动",talk:"对话",tasks:"任务",map:"地图",settings:"设置",hide:"躲藏",slot1:"物品1",slot2:"物品2",slot3:"物品3",slot4:"物品4",slot5:"物品5",slot6:"物品6"};
     for (const id of BIND_ORDER) {
       const row = document.createElement("button");
       row.type = "button";

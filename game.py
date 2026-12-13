@@ -96,7 +96,7 @@ SCENES = {
         point("nora_bench", "长椅 · 坐一会儿", 8.6, -6.6, "bench"),
         door("flower", "进入花店", -30.16, -20.52, "flower", [-3.4, -3.2]),
         door("bakery", "进入面包房", 20.72, -15.72, "bakery", [3.4, -3.2]),
-        door("workshop", "进入手作坊", -5.2, -9.8, "workshop", [1.2, -2.2]),
+        door("workshop", "进入手作坊", 2.4, 36.2, "workshop", [1.2, -2.2]),
         door("library", "进入图书馆", 20.72, 14.8, "library", [4.2, -3.0]),
         door("community", "进入社区中心", -8.08, 1.3, "community", [0.0, -4.4]),
         door("chimney", "后院烟囱 · 夜里送卡", -30.9, -19.0, "night_flower", [-6.64, 5.36], ladder=True),
@@ -138,7 +138,7 @@ SCENES = {
         point("pliers", "接灯线 · 钳子盒", 3.15, 1.80, "tool"),
         point("scraps", "拿彩旗 · 碎布筐", 3.45, -0.40, "basket"),
         point("gwen", "格温", 0.80, 1.80, "npc"),
-        door("out", "回到室外", 1.57, -2.74, "town", [-5.2, -11.2]),
+        door("out", "回到室外", 1.57, -2.74, "town", [2.4, 34.9]),
     ]),
     "library": room("library", "艾达的图书馆", "library", 0, False, [
         point("thread", "借线 · 还书车", 2.30, -1.90, "cart"),
