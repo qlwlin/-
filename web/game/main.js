@@ -5,7 +5,7 @@ import { Navigation } from "/game/navigation.js";
 const $ = id => document.getElementById(id);
 const clamp = (x, a, b) => Math.max(a, Math.min(x, b));
 const REACH = 1.9;
-const JUMP_SPEED = 4.8;
+const JUMP_SPEED = 5.1;
 const GRAVITY = 15;
 const DEFAULT_BINDS = {up:"KeyW",down:"KeyS",left:"KeyA",right:"KeyD",jump:"Space",sprint:"ShiftLeft",pickup:"KeyE",talk:"KeyF",tasks:"KeyV",map:"KeyM",settings:"KeyC",hide:"KeyH",slot1:"F1",slot2:"F2",slot3:"F3",slot4:"F4",slot5:"F5",slot6:"F6"};
 const BIND_ORDER = Object.keys(DEFAULT_BINDS);
@@ -180,6 +180,7 @@ class App {
     document.querySelectorAll("[data-i18n-aria]").forEach(el => { el.setAttribute("aria-label", this.t(el.dataset.i18nAria)); });
     document.title = this.t("ui.title");
     this.syncSoundLabel();
+    this.syncJumpHint();
   }
 
   // 声音按钮的文字跟着开关状态走；换语言时也要重新刷一次。
@@ -187,6 +188,14 @@ class App {
     const button = $("game-sound");
     if (!button) return;
     button.textContent = this.musicOn ? this.t("ui.sound-on") : this.t("ui.sound-off");
+  }
+
+  // 左下角的跳跃徽标显示当前绑定的键；在设置里改键后跟着更新。
+  syncJumpHint() {
+    const key = $("jump-key");
+    if (!key) return;
+    const code = this.bindings().jump;
+    key.textContent = code === "Space" ? "空格" : this.keyLabel(code);
   }
 
   // ---------- 登录与模式 ----------
@@ -1415,6 +1424,7 @@ class App {
       row.onclick = () => { this.bindingFor = id; row.innerHTML = labels[id] + " <b>按新键…</b>"; };
       board.append(row);
     }
+    this.syncJumpHint();
   }
   keyLabel(code) {
     if (!code) return "";
