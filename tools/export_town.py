@@ -16,6 +16,7 @@ from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inside_walk as IW
+from walk_common import reachable
 
 
 FILES = {
@@ -47,7 +48,8 @@ UPPER = ("Loft_", "Nora_", "Stair_Hall_")
 GEOMETRY = {"MESH", "CURVE", "FONT", "SURFACE"}
 FLOORS = re.compile(
     r"^Terrain$|^Cobblestone_Plaza$|^Snow_Patches$|^Alley_S_(floor|base|step)|"
-    r"^(UL_|Park|RingRoad|BakeryForecourt|FlowerShopWest).*?(slab|ground|floor|deck|step|pad|base)|"
+    r"^(UL_|Park|RingRoad|BakeryForecourt|FlowerShopWest).*?(slab|ground|floor|deck|step|stair|pad|base)|"
+    r"^BakeryPlaza_(?:base(?:\.001)?|slabs(?:\.\d+)?)$|"
     r"^BakeryGravel_base$|^TH_mound$|^TH_bank$|^Road_.*(floor|slab)|^RoadSurface", re.I
 )
 BUILDINGS = re.compile(r"^(?:Row[SNWE]_\d+|AlleyS_h\d+_\d+|Bakery|Flower|Library|Church|"
@@ -324,26 +326,96 @@ def surface_tree(objects):
 def outside_nav(scene):
     floors = [o for o in scene.objects if o.type == "MESH" and FLOORS.search(o.name)]
     colliders = [rectangle(o, .25) for o in scene.objects if o.type == "MESH" and BUILDINGS.fullmatch(o.name)]
+    # The planted upper tier is solid, unlike the two lower paved terraces.
+    # Allow for the player's body and half a cell of nearest-cell rounding.
+    for obj in scene.objects:
+        if obj.type == "MESH" and (obj.name == "BakeryPlaza_base.002" or
+                                  re.fullmatch(r"House[1-4]_plinth|Church_plinth\.\d+", obj.name)):
+            colliders.append(rectangle(obj, .26 + .48 / 2))
     colliders.extend([
         [-37.48,-24.10,-31.46,-16.67],  # authored detailed flower shop frontage
         [-7.95,-6.67,-3.75,-2.77],      # large Christmas tree and its planters
         [-3.30,-2.10,3.30,4.40],       # carousel platform
         [3.93,1.02,7.27,3.60],         # central well
     ])
+    # 树干是实体，整片外围树林里每一根都要挡人，不能只挡住广场上那几棵。
+    trees = []
     for obj in scene.objects:
-        if obj.name.startswith(("Pine_ParkTree_", "Pine_ParkBare_", "TH_trunks")):
+        if not obj.name.startswith(("FR_", "Pine_", "Grove", "shrub", "Spruce")):
             if obj.name == "TH_trunks":
                 colliders.append([36.3,43.1,39.9,46.6])
-                continue
-            x,y,_=obj.matrix_world.translation
-            colliders.append([x-.30,y-.30,x+.30,y+.30])
+            continue
+        x, y, _ = obj.matrix_world.translation
+        trees.append((x, y))
+    # 广场东侧那株孤立的公园松树导出时只剩矩阵、没有可用的物体位移，
+    # 前端是照 (22.15, 32.65) 重新摆的，所以这里也按同一坐标封根。
+    trees.append((22.15, 32.65))
     surface = surface_tree(floors)
     def height(x, y):
         p, normal, _, _ = surface.ray_cast((x,y,24),(0,0,-1),45)
-        if p is not None and abs(normal.z) > .47 and -4 < p.z < 7:
+        # 小镇外是缓缓抬升的雪坡，最高约 11 米；房子不在 FLOORS 里，
+        # 上限放宽到 14 米才能让人走上山坡，而不是走到坡脚就被卡住。
+        if p is not None and abs(normal.z) > .47 and -4 < p.z < 14:
             return p.z
         return None
-    return nav_grid((-46,47,-33,53), .48, height, colliders)
+    # 网格必须罩住整片树林，人才走得出去。x0/y0 仍落在原来的格点上，
+    # 所以小镇那块街区的高度与旧版逐格一致，只是外面多了一圈野地。
+    grid = nav_grid((-94, 96, -81.96, 108), .48, height, colliders)
+    seal_trunks(grid, trees)
+    seal_structures(grid, scene)
+    # Keep the public street network, not enclosed rooms or isolated rail pockets.
+    road = nearest(grid, (20, 25.5))
+    start = (round((road[1]-grid["origin"][1])/grid["step"])*grid["columns"]
+             + round((road[0]-grid["origin"][0])/grid["step"]))
+    levels = [None if z == -32768 else z / 100 for z in grid["height"]]
+    seen = reachable(levels, start, grid["columns"], grid["rows"], climb=.521, drop=.521)
+    for i, accessible in enumerate(seen):
+        if not accessible:
+            grid["height"][i] = -32768
+    return grid
+
+
+def seal_structures(grid, scene):
+    # Sample the sides too: downward rays alone miss vertical walls and thin posts.
+    solid = re.compile(r"wall|fence|balustr|rail|pillar|column|bench|barrel|planter|"
+                       r"postbox|lamppost|_pole|_post|_trunk|_body|_mass|_plinth|"
+                       r"_nave|_tower|_facade|_counter|_cabinet|_pedestal|fountain", re.I)
+    objects = [o for o in scene.objects if o.type == "MESH" and prepared(o, True)
+               and solid.search(o.name) and not FLOORS.search(o.name)
+               and not o.name.startswith(("FR_", "Pine_", "Carousel_"))]
+    tree = surface_tree(objects)
+    ox, oy = grid["origin"]
+    step, cols = grid["step"], grid["columns"]
+    sealed = 0
+    for i, cm in enumerate(grid["height"]):
+        if cm == -32768:
+            continue
+        x, y = ox + i % cols * step, oy + i // cols * step
+        z = cm / 100
+        if any(tree.find_nearest((x, y, z + h), .39)[0] is not None
+               for h in (.63, 1.0, 1.37)):
+            grid["height"][i] = -32768
+            sealed += 1
+    print("STRUCTURES", len(objects), "meshes;", sealed, "new blocked cells", flush=True)
+
+
+def seal_trunks(grid, trees):
+    """树根所在的格子封成实体，人可以绕开树走，但不会从树干里穿过去。"""
+    origin, step, columns, rows = grid["origin"], grid["step"], grid["columns"], grid["rows"]
+    sealed = 0
+    for x, y in trees:
+        col, row = round((x - origin[0]) / step), round((y - origin[1]) / step)
+        hit = False
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                nc, nr = col + dc, row + dr
+                if not (0 <= nc < columns and 0 <= nr < rows):
+                    continue
+                if math.hypot(origin[0] + nc * step - x, origin[1] + nr * step - y) <= .5:
+                    grid["height"][nr * columns + nc] = -32768
+                    hit = True
+        sealed += hit
+    print(f"SEALED {sealed}/{len(trees)} tree trunks", flush=True)
 
 
 def lift_snow(scene, grid):
@@ -568,6 +640,13 @@ def loft_wood(objects, library):
     ensure_uvs([o for o in objects if o.name.startswith(("Loft_Plank_", "Loft_Floor_"))])
 
 
+# The four entry fanlights sit flush with the outer face of the door frames.
+FANLIGHT_CLEARANCE = {
+    "Library_fanx": (-.002, 0, 0), "Library_fanx.001": (.002, 0, 0),
+    "Library_fany": (0, -.002, 0), "Library_fany.001": (0, .002, 0),
+}
+
+
 def bake_static_scene(original, wanted, key):
     target=bpy.data.scenes.new(f"Web_{key}")
     collection=target.collection
@@ -584,7 +663,10 @@ def bake_static_scene(original, wanted, key):
         category=layer(src,key)
         dest=bpy.data.objects.new(category+"_"+src.name,data)
         collection.objects.link(dest)
-        dest.matrix_world=matrix(src).copy()
+        transform=matrix(src).copy()
+        if key=="town" and src.name in FANLIGHT_CLEARANCE:
+            transform.translation += Vector(FANLIGHT_CLEARANCE[src.name])
+        dest.matrix_world=transform
         if key=="town" and src.name.startswith(("FR_","Pine_Park","Carousel_")):
             continue
         # Spatial batches preserve culling and keep draw calls independent of source object count.

@@ -7,6 +7,7 @@ from pathlib import Path
 
 VERSION = 3
 WORLD = Path(__file__).resolve().parent / "web" / "world"
+TOWN_START = (35.12, 39.0)
 WALKABLE_STEP = 1.8           # 路牙、积雪和台阶可以踩；更高的落差是房顶或山坡
 REACH = 1.9                   # 交互与拾取距离（米）
 SPEED_WALK, SPEED_RUN = 3.2, 5.4
@@ -185,7 +186,7 @@ NORA_TOWN_LABEL = {"square": "广场", "park": "公园", "flower": "花店"}
 
 def new_game(alias=""):
     return dict(schema=VERSION, story="puppet", alias=alias, scene="town",
-                position=[36.08, 39.60], phase="morning", inventory={}, carrying=None,
+                position=list(TOWN_START), phase="morning", inventory={}, carrying=None,
                 glasses=False, picked=[], met_nora=False, clues=[], journal="", chat=[], ground=[],
                 prepared=dict(puppets=False, backdrop=False, curtain=False, lights=False, cookies=False),
                 puppet_count=0, sew_step=0, light_repairs=0, bake_step=0, oven_at=None,
@@ -412,6 +413,9 @@ def settle(p):
     if elevation(scene["map"], scene["level"], position[0], position[1]) is not None:
         return
     spot = nearest_stand(scene["map"], scene["level"], position[0], position[1])
+    if spot is None and scene["map"] == "town":
+        # Old saves can be several metres inside a newly solid building.
+        spot = nearest_stand("town", scene["level"], *position, radius=12)
     if spot is None:
         return
     p["position"] = [round(spot[0], 2), round(spot[1], 2)]
@@ -705,7 +709,7 @@ def act(p, data, ai=None, now=None):
                 and obj["dest"] != "town" and not obj["dest"].startswith("night_"):
             need(False, "夜里商店关门了。走后院烟囱。")
         p["scene"] = obj["dest"]
-        p["position"] = {"town": [36.08, 39.60]}.get(obj["dest"]) or obj.get("spawn") or [0, 0]
+        p["position"] = list(TOWN_START) if obj["dest"] == "town" else obj.get("spawn") or [0, 0]
         # 门口落点有时正好压在门框那一格上，挪到最近能站的地方。
         target = SCENES[p["scene"]]
         if elevation(target["map"], target["level"], p["position"][0], p["position"][1]) is None:

@@ -4,58 +4,59 @@
     "idle",
     "walk",
     "run",
-    "talk"
+    "talk",
+    "jump"
   ],
   "cast": {
     "santa": {
       "height": 1.67,
-      "top": 1.865,
-      "triangles": 21872
+      "top": 1.67,
+      "triangles": 11156
     },
     "nora": {
       "height": 1.215,
-      "top": 1.248,
-      "triangles": 20052
+      "top": 1.162,
+      "triangles": 11388
     },
     "finn": {
       "height": 1.498,
-      "top": 1.539,
-      "triangles": 20340
+      "top": 1.432,
+      "triangles": 12516
     },
     "rose": {
       "height": 1.406,
-      "top": 1.444,
-      "triangles": 25068
+      "top": 1.344,
+      "triangles": 13116
     },
     "hank": {
       "height": 1.61,
-      "top": 1.798,
-      "triangles": 21620
+      "top": 1.615,
+      "triangles": 12168
     },
     "ada": {
       "height": 1.435,
-      "top": 1.474,
-      "triangles": 19160
+      "top": 1.372,
+      "triangles": 13956
     },
     "gwen": {
       "height": 1.415,
-      "top": 1.454,
-      "triangles": 20004
+      "top": 1.409,
+      "triangles": 11136
     },
     "pip": {
       "height": 1.29,
-      "top": 1.325,
-      "triangles": 19104
+      "top": 1.233,
+      "triangles": 10980
     },
     "archie": {
       "height": 1.06,
-      "top": 1.089,
-      "triangles": 18328
+      "top": 1.056,
+      "triangles": 10128
     },
     "didi": {
       "height": 0.88,
-      "top": 0.9,
-      "triangles": 18660
+      "top": 0.876,
+      "triangles": 10128
     }
   }
 }

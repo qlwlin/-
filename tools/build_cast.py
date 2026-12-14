@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 import bpy
-from mathutils import Vector
+from mathutils import Vector, Quaternion
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "web" / "world"
@@ -266,13 +266,33 @@ def build_rig(cid, H):
     bpy.context.view_layer.objects.active = arm
     bpy.ops.object.mode_set(mode="EDIT")
     made = {}
-    for name, (head, tail) in bones_for(H):
+    landmarks=dict(bones_for(H))
+    parents=PARENT.copy()
+    if cid=="santa":
+        from santa_atelier import anatomy
+        for name,(parent,a,b) in anatomy().items():
+            landmarks[name]=(Vector(a)*H,Vector(b)*H)
+            if parent:
+                parents[name]=parent
+    else:
+        from resident_atelier import digits, fit
+        landmarks={name:(Vector(fit(Vector(a)/H))*H,Vector(fit(Vector(b)/H))*H)
+                   for name,(a,b) in landmarks.items()}
+        for side,s in (("Left",1),("Right",-1)):
+            for digit,pts in digits(s):
+                parent=side+"Hand"
+                for i,(a,b) in enumerate(zip(pts,pts[1:])):
+                    name=side+digit+str(i+1)
+                    landmarks[name]=(Vector(fit(a))*H,Vector(fit(b))*H)
+                    parents[name]=parent
+                    parent=name
+    for name, (head, tail) in landmarks.items():
         bone = data.edit_bones.new("mixamorig:" + name)
         bone.head = head
         bone.tail = tail
         bone.use_deform = name != "HeadTop_End"
         made[name] = bone
-    for name, parent in PARENT.items():
+    for name, parent in parents.items():
         made[name].parent = made[parent]
     bpy.ops.object.mode_set(mode="OBJECT")
     for bone in arm.pose.bones:
@@ -392,7 +412,41 @@ def clip_talk(t):
     }
 
 
-CLIPS = (("idle", clip_idle, 48), ("walk", clip_walk, 24), ("run", clip_run, 16), ("talk", clip_talk, 48))
+MOTION=json.loads(Path(__file__).with_name("locomotion_samples.json").read_text("ascii"))
+CLIPS = (("idle", clip_idle, 48), ("walk", clip_walk, 30), ("run", clip_run, 18),
+         ("talk", clip_talk, 48), ("jump", lambda t:{}, 52))
+
+
+def retarget(arm,name,t):
+    """Convert global sagittal angles to rest-relative rotations on each unique bone roll."""
+    frames=MOTION[name]
+    u=t*(len(frames)-1)
+    i=int(u)
+    angles=[a+(b-a)*(u-i) for a,b in zip(frames[i],frames[min(i+1,len(frames)-1)])]
+    offsets={}
+    feet=[]
+    for n,side in enumerate(("Left","Right")):
+        prev=0
+        ankle=arm.data.bones["mixamorig:"+side+"UpLeg"].head_local.y
+        for j,(joint,child) in enumerate((("UpLeg","Leg"),("Leg","Foot"),("Foot","ToeBase"),("Arm","ForeArm"),("ForeArm","Hand"))):
+            b=arm.data.bones["mixamorig:"+side+joint]
+            d=arm.data.bones["mixamorig:"+side+child].head_local-b.head_local
+            rest=math.atan2(d.z,-d.y)
+            target=math.radians(angles[n*5+j])
+            if j==2:target=rest+target-math.radians(61)  # planted foot pitch in the reference rig
+            if name=="jump" and j==0:target=min(target,math.radians(85))
+            delta=rest-target
+            axis=b.matrix_local.to_quaternion().inverted() @ Vector((1,0,0))
+            offsets[side+joint]=Quaternion(axis,delta-(prev if j not in (0,3) else 0)).to_euler()
+            prev=delta
+            if j<2:ankle-=math.hypot(d.y,d.z)*math.cos(target)
+            if j==2:
+                # Rotate the shoe contact points as well as the ankle.
+                h=b.head_local.y
+                feet.append(ankle-h*math.cos(delta)+min(.45*h*math.sin(delta),-1.5*h*math.sin(delta)))
+    airborne=name=="jump" and .32<t<.60
+    weight=1 if not airborne else max(0,1-min((t-.32)/.055,(.60-t)/.055))
+    return offsets,-min(feet)*weight
 
 
 def curves_of(action):
@@ -414,8 +468,19 @@ def make_actions(cid, arm):
         action = bpy.data.actions.new(cid + "_" + name)
         arm.animation_data.action = action
         for frame in range(0, length + 1, 2):
-            t = (frame % length) / length
+            t = frame / length if name=="jump" else (frame % length) / length
             pose = builder(t)
+            motion,root=retarget(arm,name,t) if name in MOTION else ({},0)
+            if motion:
+                # Keep the axial reference in character space, independent of torso sway.
+                pose={k:v for k,v in pose.items() if k not in motion and k not in ("Hips","Spine","Spine1")}
+                pose["Hips_lift"]=(0,root,0)
+                pose.update({k:tuple(map(math.degrees,v)) for k,v in motion.items()})
+            if arm.pose.bones.get("mixamorig:LeftIndex1"):
+                for side,phase in (("Left",0),("Right",.5)):
+                    for digit in ("Index","Middle","Ring","Pinky","Thumb"):
+                        for joint in range(1,4 if digit=="Thumb" else 3):
+                            pose[side+digit+str(joint)]=(3+2*math.sin(math.tau*(t+phase)),0,0)
             bpy.context.scene.frame_set(frame + 1)
             for bone_name, value in pose.items():
                 if bone_name == "Hips_lift":
@@ -956,14 +1021,19 @@ def tailor(c):
 
 
 def main():
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from collectible_cast import model
+    from santa_atelier import sculpt
+    heights = (1.67, 1.215, 1.498, 1.406, 1.61, 1.435, 1.415, 1.29, 1.06, .88)
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     scene.render.fps = 24
     manifest = {"asset": "characters.glb", "clips": [name for name, _, _ in CLIPS], "cast": {}}
-    for cid in ORDER:
+    for cid, height in zip(ORDER, heights, strict=True):
         known = {obj.name for obj in bpy.data.objects}
-        cast = BUILDERS[cid]()
-        tailor(cast)
+        api=sys.modules[__name__]
+        cast = sculpt(api,height) if cid=="santa" else model(api,cid,height)
         # 散落在场景里的零件（墨镜之类直接建出来的）也要并进身体。
         for obj in bpy.data.objects:
             if obj.name in known or obj.type != "MESH" or obj in cast.parts:
@@ -980,6 +1050,20 @@ def main():
         manifest["cast"][cid] = {"height": round(cast.H, 3), "top": round(high, 3), "triangles": tris}
         print(f"{cid:8} H {cast.H:5.3f}  top {high:5.3f}  tris {tris:5d}  y {low:.3f}", flush=True)
 
+    # Keep the authoring sculpture intact; simplify a temporary mesh only for shipping.
+    bpy.context.preferences.filepaths.save_version = 0
+    bpy.context.preferences.filepaths.file_preview_type = "NONE"
+    bpy.ops.wm.save_as_mainfile(filepath=str(ROOT / "tools" / "cast_source.blend"))
+    for cid in ORDER:
+        body=bpy.data.objects[cid+"_body"]
+        bpy.context.view_layer.objects.active=body
+        original=manifest["cast"][cid]["triangles"]
+        simplify=body.modifiers.new("Game silhouette", "DECIMATE")
+        body.modifiers.move(len(body.modifiers)-1,0)
+        simplify.ratio=min(1,(26500 if cid=="santa" else 27000)/original)
+        bpy.ops.object.modifier_apply(modifier=simplify.name)
+        body.data.calc_loop_triangles()
+        manifest["cast"][cid]["triangles"]=len(body.data.loop_triangles)
     bpy.ops.object.select_all(action="SELECT")
     with tempfile.TemporaryDirectory() as staging:
         asset = Path(staging) / "characters.glb"
@@ -1000,8 +1084,6 @@ def main():
     with gzip.open(OUT / "characters.glb.gz", "wb", compresslevel=6) as handle:
         handle.write(data)
     (OUT / "characters.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    bpy.context.preferences.filepaths.save_version = 0
-    bpy.ops.wm.save_as_mainfile(filepath=str(ROOT / "tools" / "cast_source.blend"))
     print("GLB", len(data), "gz", (OUT / "characters.glb.gz").stat().st_size, flush=True)
 
 

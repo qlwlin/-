@@ -2,6 +2,7 @@ import * as THREE from "/game/vendor/three.module.min.js";
 import { GLTFLoader } from "/game/vendor/loaders/GLTFLoader.js";
 import { Navigation } from "/game/navigation.js";
 import { WinterEnvironment } from "/game/winter.js";
+import { makeProp, propKey } from "/game/props.js";
 
 const $ = id => document.getElementById(id);
 const clamp = (x, a, b) => Math.max(a, Math.min(x, b));
@@ -87,9 +88,12 @@ class Marker {
     this.pickup = obj.kind === "pickup" || ["glasses","socks","thread","cotton","buttons","paint","cardboard","lightbox","flowerpots","scraps","well","coin_drawer","coin_counter"].includes(obj.id);
   }
   refresh(obj, groundY) {
+    const changed = this.obj.label !== obj.label;
     this.obj = obj;
     this.group.position.set(obj.x, groundY, -obj.y);
+    if (!changed) return;
     this.label.material.map.dispose();
+    this.label.material.dispose();
     const fresh = sprite(obj.label, obj.kind === "door" ? "#bfd8c2" : "#f2e8d4");
     fresh.position.y = this.labelHeight(obj);
     this.group.remove(this.label);
@@ -105,7 +109,26 @@ class Marker {
     this.ring.material.opacity = near ? .95 : .5 + Math.sin(t * 2.2) * .18;
     this.ring.scale.setScalar(near ? 1.12 : 1);
   }
-  dispose() { this.group.traverse(node => { if (node.material) { node.material.map?.dispose?.(); node.material.dispose(); } }); }
+  setProp(key, surface, model) {
+    if (this.propId === key && this.supportModel === model && this.propFloor === this.group.position.y) return;
+    if (this.prop) this.group.remove(this.prop);
+    this.prop = key ? makeProp(key) : null;
+    this.propId = key; this.supportModel = model; this.propFloor = this.group.position.y;
+    if (this.bob) this.bob.visible = !this.prop;
+    if (this.prop) {
+      this.prop.position.y = surface() + .008;
+      this.group.add(this.prop);
+      this.label.position.y = Math.max(this.labelHeight(this.obj),this.prop.position.y+.58);
+    } else this.label.position.y = this.labelHeight(this.obj);
+  }
+  dispose() {
+    if(this.prop)this.group.remove(this.prop); // Cached models belong to the prop library.
+    this.group.traverse(node => {
+      if (!node.material) return;
+      node.material.map?.dispose();node.material.dispose();
+      if(node.isMesh)node.geometry.dispose();
+    });
+  }
 }
 
 class App {
@@ -383,7 +406,7 @@ class App {
     actor.traverse(node => { if (node.isSkinnedMesh && !mesh) mesh = node; });
     if (!mesh) return;
     const clips = {};
-    for (const name of ["idle", "walk", "run", "talk"]) {
+    for (const name of ["idle", "walk", "run", "talk", "jump"]) {
       const clip = this.castAnimations?.[id + "_" + name];
       if (clip) clips[name] = clip;
     }
@@ -391,6 +414,10 @@ class App {
     const rig = { owner: actor, clips, mixer: new THREE.AnimationMixer(actor), actions: {}, current: null };
     for (const [name, clip] of Object.entries(clips)) {
       const action = rig.mixer.clipAction(clip);
+      if (name === "jump") {
+        action.setLoop(THREE.LoopOnce, 1);
+        action.clampWhenFinished = true;
+      }
       action.enabled = true;
       action.setEffectiveWeight(1);
       rig.actions[name] = action;
@@ -510,12 +537,32 @@ class App {
     return best ? best[1] : position;
   }
 
+  // 图书馆立面同时被「纯黑」与「藏青线条」两套合批网格画了一遍，两片三角形严丝合缝地
+  // 共面，深度值一样，转动镜头时谁前谁后就来回翻，于是半圆窗那块一直闪。
+  // 把黑色那层整体往后压一丁点，让藏青线条稳定地盖住它。
+  fixFacadeDepth(model) {
+    if (!model || model.userData.facadeDepth) return;
+    model.userData.facadeDepth = true;
+    model.traverse(node => {
+      if (!node.isMesh || !node.material) return;
+      const materials = Array.isArray(node.material) ? node.material : [node.material];
+      for (const material of materials) {
+        if (/^TS_(?:black|iron_black)$/i.test(material.name || "")) {
+          material.polygonOffset = true;
+          material.polygonOffsetFactor = 1;
+          material.polygonOffsetUnits = 2;
+        }
+      }
+    });
+  }
+
   lightScene(info) {
     this.lighting.clear();
     const night = !!info.night;
     const town = info.map === "town";
     if (town && this.currentMap === "town") {
       this.winter.buildForest(this.currentModel);
+      this.fixFacadeDepth(this.currentModel);
       this.lighting.add(this.winter.group);
       this.scene.background = this.winter.fog.color;
       this.scene.fog = this.winter.fog;
@@ -567,6 +614,15 @@ class App {
     }
     if (initial || previous?.progress?.phase !== p.phase) this.lightScene(info);
     this.syncMarkers(state.world.objects);
+    if (this.carriedId !== p.carrying) {
+      if (this.carriedProp) this.avatar.remove(this.carriedProp);
+      this.carriedId = p.carrying;
+      this.carriedProp = p.carrying ? makeProp(p.carrying) : null;
+      if(this.carriedProp){
+        this.carriedProp.position.set(0,.46,.29);
+        this.avatar.add(this.carriedProp);
+      }
+    }
     this.syncFigures(state);
     this.syncHud(p);
     this.syncDialogue(p, previous);
@@ -584,13 +640,26 @@ class App {
     const seen = new Set();
     const groundAt = (x, y) => this.nav?.elevation(x, y) ?? 0;
     for (const obj of objects) {
-      if (obj.id === "dropped" && this.markers.has("dropped")) { this.markers.get("dropped").refresh(obj, groundAt(obj.x, obj.y)); seen.add("dropped"); continue; }
       if (this.markers.has(obj.id)) { this.markers.get(obj.id).refresh(obj, groundAt(obj.x, obj.y)); }
       else {
         const marker = new Marker(obj, groundAt(obj.x, obj.y));
         this.markers.set(obj.id, marker);
         this.scene.add(marker.group);
       }
+      const marker=this.markers.get(obj.id), p=this.state.progress;
+      const model=this.state.world.scenes[p.scene].map===this.currentMap?this.currentModel:null;
+      marker.setProp(propKey(obj,p),()=>{
+        if(!model || obj.id==="dropped" || this.currentMap==="town")return 0;
+        const pos=marker.group.position;
+        const floor=this.nav?.elevation(obj.x,obj.y) ?? (this.currentLevel ? this.foot : 0);
+        model.updateWorldMatrix(true,true);
+        const ray=new THREE.Raycaster(new THREE.Vector3(pos.x,floor+1.40,pos.z),new THREE.Vector3(0,-1,0),0,1.5);
+        const hit=ray.intersectObject(model,true).find(h=>{
+          for(let n=h.object;n;n=n.parent)if(!n.visible)return false;
+          return h.face && h.face.normal.clone().transformDirection(h.object.matrixWorld).y>.62;
+        });
+        return (hit?.point.y ?? floor)-pos.y;
+      },model);
       seen.add(obj.id);
     }
     for (const [id, marker] of this.markers) {
@@ -929,10 +998,21 @@ class App {
     return this.walkable(px, py, this.foot) === null;
   }
   tryStep(dx, dy) {
+    const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / (this.nav.step * .45)));
+    let moved = false;
+    for (let i = 0; i < steps; i++) {
+      if (!this.stepPart(dx / steps, dy / steps)) break;
+      moved = true;
+    }
+    return moved;
+  }
+  stepPart(dx, dy) {
     const [x, y] = this.position;
-    if (this.entryBlocked(x + dx, y + dy)) {
-      if (!this.entryBlocked(x + dx, y)) { dy = 0; }
-      else if (!this.entryBlocked(x, y + dy)) { dx = 0; }
+    const blockX = dx !== 0 && this.entryBlocked(x + dx, y);
+    const blockY = dy !== 0 && this.entryBlocked(x, y + dy);
+    if (blockX || blockY || this.entryBlocked(x + dx, y + dy)) {
+      if (dx && !blockX) { dy = 0; }
+      else if (dy && !blockY) { dx = 0; }
       else return false;
     }
     if (Math.abs(dx) + Math.abs(dy) < 1e-4) return false;
@@ -1020,7 +1100,7 @@ class App {
     if (this.jumpY > 0 || this.jumpVel) {
       this.jumpVel -= GRAVITY * dt;
       this.jumpY = Math.max(0, this.jumpY + this.jumpVel * dt);
-      if (this.jumpY === 0) this.jumpVel = 0;
+      if (this.jumpY === 0) { this.jumpVel = 0; this.landingTime = .16; }
     }
     // 落地时正好落在门槛里：推到最近的边外，避免站在门槛模型中间。
     if (!this.jumpY && !this.jumpVel) {
@@ -1035,14 +1115,22 @@ class App {
     this.stepLift = Math.max(0, (this.stepLift || 0) - dt * 3.2);
     this.avatar.position.set(this.position[0], this.foot + this.jumpY, -this.position[1]);
     if (this.character) {
-      // 走路时抬脚：迈步的起伏 + 上台阶时额外抬高一点，跨过台阶不再穿模。
-      const stride = moved ? Math.abs(Math.sin(this.walkTime)) * .07 : 0;
-      const lift = stride + this.stepLift;
+      // The captured stride already includes the pelvis lift; do not lift the planted shoe twice.
+      const lift = this.stepLift;
       this.character.position.y = THREE.MathUtils.lerp(this.character.position.y, lift, Math.min(1, dt * 22));
       const rig = this.character.userData.rig;
       const moving = moved || this.route.length > 0;
-      this.playClip(this.character, moving ? (this.sprinting ? "run" : "walk") : "idle", .16);
+      const airborne = this.jumpY > 0 || this.jumpVel !== 0;
+      const jumping = rig?.actions.jump && (airborne || this.landingTime > 0);
+      this.playClip(this.character, jumping ? "jump" : moving ? (this.sprinting ? "run" : "walk") : "idle", jumping ? .065 : .16);
       if (rig) {
+        if (jumping) {
+          const jump = rig.actions.jump;
+          const phase = airborne ? .30+.32*clamp((1-this.jumpVel/JUMP_SPEED)/2,0,1)
+            : .62+.38*(1-this.landingTime/.16);
+          jump.time = phase*jump.getClip().duration;
+          jump.setEffectiveTimeScale(0);
+        }
         rig.mixer.update(dt);
         const speed = this.sprinting ? 1.35 : 1.0;
         for (const name of ["walk", "run"]) {
@@ -1054,6 +1142,7 @@ class App {
       const hidden = !!this.state?.progress?.hiding;
       this.character.traverse(node => {
         if (node.name === "sunglasses") node.visible = worn;
+        if (node.name === "hat_shades") node.visible = !worn;
         if (!node.isMesh || !node.material) return;
         const materials = Array.isArray(node.material) ? node.material : [node.material];
         for (const material of materials) {
@@ -1137,14 +1226,23 @@ class App {
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
     const dir = new THREE.Vector3(Math.sin(this.yaw) * cp, sp, Math.cos(this.yaw) * cp);
     const shoulder = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).multiplyScalar(.45);
-    let best = this.dist;
-    for (let t = .4; t <= this.dist; t += .22) {
-      const point = pivot.clone().addScaledVector(dir, t).add(shoulder);
-      const height = this.nav.elevation(point.x, -point.z);
-      if (height === null || height + .32 > point.y) { best = Math.max(.5, t - .22); break; }
+    const target = pivot.clone().addScaledVector(dir, this.dist).add(shoulder);
+    const next = this.camera.position.clone().lerp(target, Math.min(1, dt * 18));
+    // Validate the smoothed position, including shoulder offset, against this frame's walls.
+    const boom = next.sub(pivot);
+    const length = boom.length();
+    const steps = Math.max(1, Math.ceil(length / Math.min(.18, this.nav.step * .45)));
+    let fraction = 1;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const floor = this.nav.elevation(pivot.x + boom.x*t, -pivot.z - boom.z*t);
+      if (floor === null || floor + .32 > pivot.y + boom.y*t) {
+        fraction = Math.max(0, (i - 1) / steps - .09 / (length || 1));
+        break;
+      }
+      this.landingTime = Math.max(0,(this.landingTime || 0)-dt);
     }
-    const target = pivot.clone().addScaledVector(dir, best).add(shoulder);
-    this.camera.position.lerp(target, Math.min(1, dt * 18));
+    this.camera.position.copy(pivot).addScaledVector(boom, fraction);
     // 楼板在一楼也可见，镜头不得从下方穿到板面上。
     if (this.currentMap === "flower" && this.currentLevel === 0) {
       const camera = this.camera.position;

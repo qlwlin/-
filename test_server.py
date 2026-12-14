@@ -23,6 +23,28 @@ class RuleFlow(unittest.TestCase):
         self.now += 1.0
         game.act(self.p, dict(action=action, **data), now=self.now)
 
+    def test_street_props_and_park_exit(self):
+        for point in [(-8.4, -4.6), (9.4, -10.5), (31.08, 42.7), (33.88, 38.2)]:
+            with self.subTest(point=point):
+                self.assertIsNone(game.elevation("town", 0, *point))
+        self.assertIsNotNone(game.elevation("town", 0, *game.TOWN_START))
+        self.p.update(scene="town", position=[36.08, 39.96])
+        game.settle(self.p)
+        self.assertLess(math.dist(self.p["position"], game.TOWN_START), 2)
+        self.assertIsNotNone(game.elevation("town", 0, *self.p["position"]))
+
+    def test_bakery_plaza_solids_and_save_recovery(self):
+        for point in ([28.98, 1.58], [25.6, -4.3], [-27, 4.2]):
+            with self.subTest(point=point):
+                self.assertIsNone(game.elevation("town", 0, *point))
+                self.p.update(scene="town", position=point[:], foot=-1.11)
+                game.settle(self.p)
+                self.assertNotEqual(self.p["position"], point)
+                self.assertIsNotNone(self.p["foot"])
+                self.assertEqual(self.p["foot"], game.elevation("town", 0, *self.p["position"]))
+        self.assertAlmostEqual(game.elevation("town", 0, 28.9, 4), -.14, places=2)
+        self.assertAlmostEqual(game.elevation("town", 0, 26, -15), .06, places=2)
+
     def test_ring_road_stairs_round_trip(self):
         for x in (37.8, 39.57, 40.2):
             with self.subTest(x=x):

@@ -485,6 +485,7 @@ class Handler(BaseHTTPRequestHandler):
                      "/game/style.css": ("game/style.css", "text/css"),
                      "/game/main.js": ("game/main.js", "text/javascript"),
                      "/game/winter.js": ("game/winter.js", "text/javascript"),
+                     "/game/props.js": ("game/props.js", "text/javascript"),
                      "/game/navigation.js": ("game/navigation.js", "text/javascript"),
                      "/game/i18n.js": ("i18n.js", "text/javascript"),
                      "/game/login-town.jpg": ("game/login-town.jpg", "image/jpeg")}
