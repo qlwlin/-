@@ -14,6 +14,8 @@ WORLD = ROOT/"web/world"
 sys.path.insert(0,str(ROOT/"tools"))
 from collectible_cast import PALETTE
 from build_cast import srgb
+from clay_hair import dress as dress_hair
+from clay_wardrobe import tailor
 
 sin,cos,pi,tau=math.sin,math.cos,math.pi,math.tau
 cream,ink,gold="#f4e7ce","#38312f","#d3af72"
@@ -147,11 +149,7 @@ def model(cid,H,arm):
         w=sin(p)**.56*(1.13-.26*t)
         return wide*w*cos(a),.39-.172*cos(p),wide*.85*w*sin(a)
     rings("winter_coat",coatshape,coat,"Spine1")
-    if cid in ("finn","rose","hank","gwen","ada"):
-        egg("apron_panel",(0,.385,.109),(.121,.126,.035),trim,"Spine1",6,p=.65)
-        for s in (-1,1):
-            line("apron_strap",[(s*.075,.455,.129),(s*.069,.486,.111),(s*.064,.52,.079)],trim,.009,"Spine1")
-        egg("patch_pocket",(.035,.351,.144),(.045,.03,.005),trousers,"Spine1",4,p=.64)
+    tailor(cid,wide,coat,trousers,trim,put,egg,line)
     for s in (-1,1):
         egg("petal_collar",(s*.044,.520,.077),(.057,.024,.037),cream if hero else trim,"Spine2",4,s*.25)
     if hero:
@@ -182,22 +180,7 @@ def model(cid,H,arm):
               (.179+.020*sin(pi*t))*sin(a)),cream,n=32,m=8)
         egg("snowball",(.143,.959,-.026),(.040,.042,.04),cream,div=5)
     else:
-        sidepart={"ada":-.8,"rose":-.55,"nora":.65,"hank":.25,"gwen":.40,
-                  "pip":-.63,"archie":.65,"finn":-.43,"didi":.25}[cid]
-        def cap(t,a):
-            f=max(0,sin(a))
-            edge=2.41-1.26*f**1.35+.18*cos(3*a+sidepart)*f
-            p=.009+(1-t)*edge
-            return .257*sin(p)**.9*cos(a),.715+.241*cos(p),.210*sin(p)**.9*sin(a)-.001
-        rings("swept_hair",cap,hair,n=36,m=14)
-        for s in (-1,1):
-            egg("side_fringe",(s*.095,.848,.146),(.069,.089,.039),hair,div=5,roll=-s*.56+sidepart*.22)
-        if cid in ("nora","rose"):
-            for s in (-1,1):
-                egg("nape_lock",(s*.154,.679,-.115),(.076,.117,.065),hair,div=5,roll=s*.13)
-        if cid in ("ada","gwen","nora"):
-            pos={"ada":(.079,.707,-.191),"gwen":(.055,.922,-.13),"nora":(.217,.813,-.119)}[cid]
-            egg("hair_knot",pos,(.084,.100 if cid=="nora" else .072,.08),hair,div=5,roll=.32)
+        dress_hair(cid,hair,trim,egg,rings,put,line)
         if cid in ("archie","didi"):
             egg("wool_beret",(-.021,.900,-.010),(.232,.085,.195),trim,div=6,roll=.11)
             egg("beret_tip",(-.05,.978,-.018),(.015,.019,.016),trim,div=3)
