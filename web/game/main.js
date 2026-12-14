@@ -1,6 +1,7 @@
 import * as THREE from "/game/vendor/three.module.min.js";
 import { GLTFLoader } from "/game/vendor/loaders/GLTFLoader.js";
 import { Navigation } from "/game/navigation.js";
+import { WinterEnvironment } from "/game/winter.js";
 
 const $ = id => document.getElementById(id);
 const clamp = (x, a, b) => Math.max(a, Math.min(x, b));
@@ -130,6 +131,7 @@ class App {
     this.markers = new Map();
     this.figures = new Map();
     this.lighting = new THREE.Group();
+    this.winter = new WinterEnvironment();
     this.scene.add(this.lighting);
     this.worldRoot = new THREE.Group();
     this.scene.add(this.worldRoot);
@@ -171,6 +173,7 @@ class App {
     return {lang: saved.lang === "en" ? "en" : "zh", music:["auto","day","hearth","night","show","quiet"].includes(saved.music) ? saved.music : "auto",
             volume: Number.isFinite(saved.volume) ? clamp(saved.volume, 0, 1) : .7, binds,
             cam:["near","mid","far"].includes(saved.cam) ? saved.cam : "mid",
+            weather:saved.weather === "cycle" ? "cycle" : "story",
             sound: saved.sound !== false};
   }
   savePrefs() { localStorage.setItem("apple-town-settings", JSON.stringify(this.prefs)); }
@@ -511,17 +514,13 @@ class App {
     this.lighting.clear();
     const night = !!info.night;
     const town = info.map === "town";
-    const phase = this.state?.progress?.phase || "morning";
-    const dusk = phase === "dusk";
-    if (town) {
-      const sky = night ? "#101a26" : dusk ? "#c8a06a" : "#a7b1b4";
-      this.scene.background = new THREE.Color(sky);
-      this.scene.fog = new THREE.Fog(sky, 60, night ? 150 : 200);
-      this.lighting.add(new THREE.HemisphereLight(night ? "#31435e" : dusk ? "#ffdcae" : "#daeaff", "#4a4438", night ? .8 : dusk ? 2.0 : 2.15));
-      const sun = new THREE.DirectionalLight(night ? "#5a70a0" : dusk ? "#ffb46a" : "#fff1d7", night ? .5 : dusk ? 1.6 : 2.1);
-      sun.position.set(-22, 45, 30);
-      this.lighting.add(sun);
+    if (town && this.currentMap === "town") {
+      this.winter.buildForest(this.currentModel);
+      this.lighting.add(this.winter.group);
+      this.scene.background = this.winter.fog.color;
+      this.scene.fog = this.winter.fog;
     } else {
+      this.renderer.toneMappingExposure = 1.15;
       this.scene.background = new THREE.Color(night ? "#0c141c" : "#3d4a41");
       this.scene.fog = null;
       this.lighting.add(new THREE.HemisphereLight(night ? "#2c3a4a" : "#fff0d7", night ? "#191d18" : "#8a7a63", night ? .5 : 1.5));
@@ -1204,6 +1203,8 @@ class App {
     this.updateCamera(dt);
     this.updateCast(dt);
     this.prompt();
+    if (this.winter.group.parent) this.renderer.toneMappingExposure = this.winter.update(
+      dt,this.camera,this.state.progress.phase,this.prefs.weather,this.renderScale,this.renderer.domElement.height);
     this.renderer.render(this.scene, this.camera);
     if (this.state?.progress?.phase === "night" && (this.tickAt === undefined || time - this.tickAt > 1200)) {
       this.tickAt = time;
@@ -1311,6 +1312,7 @@ class App {
     $("task-toggle").onclick = () => { $("task-details").hidden = !$("task-details").hidden; };
     $("close-map").onclick = () => { $("map-panel").hidden = true; };
     $("close-settings").onclick = () => { $("settings-panel").hidden = true; };
+    $("weather-mode").onchange = e => { this.prefs.weather = e.target.value; this.savePrefs(); };
     $("save-journal").onclick = () => this.action("journal", {text:$("journal").value});
     $("journal").addEventListener("input", () => {
       this.journalDirty = true;
@@ -1451,6 +1453,7 @@ class App {
     }, true);
   }
   renderSettings() {
+    $("weather-mode").value = this.prefs.weather;
     document.querySelectorAll("#music-options button").forEach(b => b.classList.toggle("active", b.dataset.music === this.prefs.music));
     document.querySelectorAll("#lang-options button").forEach(b => b.classList.toggle("active", b.dataset.lang === this.prefs.lang));
     document.querySelectorAll("#cam-options button").forEach(b => b.classList.toggle("active", b.dataset.cam === this.prefs.cam));

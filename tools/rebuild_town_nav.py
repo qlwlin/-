@@ -204,6 +204,23 @@ def transformed(document, buffer, node, matrix, cache):
     return points, indices
 
 
+def seal_pine_trunks(layer, document):
+    """最后标记树根，避免修路和台阶烘焙重新放开树干所在格。"""
+    ox, oy = layer["origin"]
+    step, cols, rows = layer["step"], layer["columns"], layer["rows"]
+    for node in document["nodes"]:
+        if not node.get("name", "").startswith(("Model_FR_", "Model_Pine_")):
+            continue
+        if node["name"] == "Model_Pine_Park_tree0":
+            x, y = 22.15, 32.65
+        else:
+            x, _, z = node["translation"]
+            y = -z
+        c, r = round((x - ox) / step), round((y - oy) / step)
+        if 0 <= c < cols and 0 <= r < rows:
+            layer["height"][r * cols + c] = BLOCKED
+
+
 def main():
     document, buffer = load_glb(GLB)
     town = json.loads(TOWN.read_text(encoding="utf-8"))
@@ -541,6 +558,7 @@ def main():
     else:
         from ring_road_stairs import bake
     bake(layer, document, buffer)
+    seal_pine_trunks(layer, document)
     TOWN.write_text(json.dumps(town, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print("wrote", TOWN, "blocked", values.count(BLOCKED))
     for name, point in POINTS.items():
