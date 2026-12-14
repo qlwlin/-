@@ -480,6 +480,8 @@ class App {
   }
   setNav(info, position) {
     this.nav = new Navigation(this.currentData.levels[info.level]);
+    // 环路路缘石：从导航数据里带上，用来挡住直接横跨路缘的移动。
+    this.curbs = this.currentData.levels[info.level].curbs || [];
     this.position = position.slice();
     const spot = this.standNear(position);
     if (spot) this.position = spot;
@@ -922,10 +924,20 @@ class App {
     }
     return null;
   }
+  curbAt(x, y) {
+    if (this.state?.progress?.scene !== "town") return null;
+    for (const c of this.curbs || []) {
+      if (x >= c[0] && x <= c[2] && y >= c[1] && y <= c[3]) return c;
+    }
+    return null;
+  }
   entryBlocked(px, py) {
     const t = this.thresholdAt(px, py);
     // 只有跳得比门槛高才能越过；在地面时它和墙一样过不去。
     if (t && this.jumpY < t.h - 0.06) return true;
+    // 路缘石同理：直接走过不去，跳到超过路缘高度才能上下。
+    const c = this.curbAt(px, py);
+    if (c && (c[5] === 1 || this.jumpY < c[4] - 0.06)) return true;
     return this.walkable(px, py, this.foot) === null;
   }
   tryStep(dx, dy) {
@@ -1022,12 +1034,14 @@ class App {
       this.jumpY = Math.max(0, this.jumpY + this.jumpVel * dt);
       if (this.jumpY === 0) this.jumpVel = 0;
     }
-    // 落地时正好落在门槛里：推到最近的边外，避免站在门槛模型中间。
+    // 落地时正好落在门槛或路缘石里：推到最近的边外，避免站在模型中间。
     if (!this.jumpY && !this.jumpVel) {
       const t = this.thresholdAt(...this.position);
-      if (t) {
+      const c = this.curbAt(...this.position);
+      const box = t ? [t.x1, t.y1, t.x2, t.y2] : c;
+      if (box) {
         const [px, py] = this.position;
-        const gaps = [[px - t.x1, t.x1 - 0.03, py], [t.x2 - px, t.x2 + 0.03, py], [py - t.y1, px, t.y1 - 0.03], [t.y2 - py, px, t.y2 + 0.03]];
+        const gaps = [[px - box[0], box[0] - 0.03, py], [box[2] - px, box[2] + 0.03, py], [py - box[1], px, box[1] - 0.03], [box[3] - py, px, box[3] + 0.03]];
         gaps.sort((a, b) => a[0] - b[0]);
         this.position = [gaps[0][1], gaps[0][2]];
       }
