@@ -822,7 +822,7 @@ class App {
     if (obj.id.startsWith("save")) { this.openSave(obj); return; }
     if (obj.kind === "hide") { await this.action("interact", {target:obj.id}); return; }
     if (obj.kind === "npc") {
-      if (obj.id === "nora") { await this.action("interact", {target:"nora"}); $("chat-box").hidden = false; $("chat-input").focus(); return; }
+      if (obj.id === "nora") { await this.action("interact", {target:"nora"}); this.openChat(); return; }
       if (this.state.progress.scene === "town" && obj.id === "kids") { await this.action("interact", {target:"kids"}); return; }
       await this.action("interact", {target:obj.id});
       return;
@@ -1269,7 +1269,13 @@ class App {
       if (event.repeat) return;
       if (event.code === b.jump) this.startJump();
       if (event.code === b.pickup) { this.interact(); this.beginHold(); }
-      if (event.code === b.talk) { const best = this.candidates()[0]; if (best?.obj.id === "nora") { $("chat-box").hidden = !$("chat-box").hidden; $("chat-input").focus(); } }
+      if (event.code === b.talk) {
+        // 聊天框开着时，F 一定能把它关掉；没开时再去找身边的诺拉。
+        if (!this.closeChat()) {
+          const best = this.candidates()[0];
+          if (best?.obj.id === "nora") this.openChat();
+        }
+      }
       if (event.code === b.tasks) this.togglePanel("task-panel");
       if (event.code === b.map) this.togglePanel("map-panel");
       if (event.code === b.settings) this.togglePanel("settings-panel");
@@ -1283,6 +1289,8 @@ class App {
       if (event.code === this.bindings().pickup) this.endHold();
     });
     canvas.addEventListener("click", () => {
+      // 聊天框开着时不抢鼠标，不然光标消失就没法点面板上的关闭按钮。
+      if ($("chat-box") && !$("chat-box").hidden) return;
       if (document.pointerLockElement !== canvas && !this.busy) canvas.requestPointerLock?.();
     });
     addEventListener("mousemove", event => {
@@ -1323,6 +1331,7 @@ class App {
     $("interact").onclick = () => this.interact();
     $("drop-item").onclick = () => this.action("drop", {});
     $("close-dialogue").onclick = () => { $("dialogue").hidden = true; };
+    $("close-chat").onclick = () => this.closeChat();
     $("task-toggle").onclick = () => { $("task-details").hidden = !$("task-details").hidden; };
     $("close-map").onclick = () => { $("map-panel").hidden = true; };
     $("close-settings").onclick = () => { $("settings-panel").hidden = true; };
@@ -1380,13 +1389,22 @@ class App {
       const panel = $(id);
       if (panel && !panel.hidden) { panel.hidden = true; return true; }
     }
-    const chat = $("chat-box");
-    if (chat && !chat.hidden) {
-      chat.hidden = true;
-      $("chat-input").blur();
-      return true;
-    }
+    if (this.closeChat()) return true;
     return false;
+  }
+  // 和诺拉聊天要打字，先把鼠标锁定放开：否则指针还被画布抓着，
+  // 面板上的 × 根本点不到，Esc 又会被浏览器吃掉用来退出锁定。
+  openChat() {
+    $("chat-box").hidden = false;
+    document.exitPointerLock?.();
+    $("chat-input").focus();
+  }
+  closeChat() {
+    const chat = $("chat-box");
+    if (!chat || chat.hidden) return false;
+    chat.hidden = true;
+    $("chat-input").blur();
+    return true;
   }
   renderMap() {
     const board = $("map-board");

@@ -103,6 +103,9 @@ h1,h2,h3{font-weight:600;margin:.4em 0}
 #bind-list{display:grid;grid-template-columns:1fr 1fr;gap:4px;font-size:12px}
 #bind-list button{padding:3px 8px;font-size:12px}
 .chat{bottom:90px;left:50%;transform:translateX(-50%);width:min(460px,90vw)}
+.chat .panel-head{margin-bottom:6px}
+.chat .panel-head h2{font-size:14px;margin:0;color:var(--wine)}
+.chat .panel-head button{font-size:18px;line-height:1;padding:0 6px}
 #chat-log{max-height:180px;overflow:auto;font-size:13px}
 #chat-log p{margin:6px 0}
 #chat-log b{color:var(--wine)}
