@@ -445,6 +445,24 @@ class AccountFlow(unittest.TestCase):
         except HTTPError as error:
             return error.code, json.loads(error.read())
 
+    def test_login_film_byte_ranges(self):
+        film = server.ROOT / "web/game/login-night.mp4"
+        size = film.stat().st_size
+        client = build_opener()
+        url = self.base + "/game/login-night.mp4"
+        with film.open("rb") as source:
+            for span, start, end in (("bytes=0-63", 0, 63), ("bytes=-32", size-32, size-1)):
+                with client.open(Request(url, headers={"Range": span})) as res:
+                    self.assertEqual(res.status, 206)
+                    self.assertEqual(res.headers.get_content_type(), "video/mp4")
+                    self.assertEqual(res.headers["Content-Range"], f"bytes {start}-{end}/{size}")
+                    source.seek(start)
+                    self.assertEqual(res.read(), source.read(end-start+1))
+        with self.assertRaises(HTTPError) as caught:
+            client.open(Request(url, headers={"Range": f"bytes={size}-"}))
+        self.assertEqual(caught.exception.code, 416)
+        caught.exception.close()
+
     def test_auth_config_three_slots_isolation_and_revisions(self):
         a = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
         b = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))

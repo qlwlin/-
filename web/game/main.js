@@ -12,6 +12,7 @@ const GRAVITY = 15;
 // 实体化的门槛：图书馆与面包房之间通往广场的豁口矮栏，走路过不去，跳起来才能越过。
 const THRESHOLDS = [{x1: 11.72, y1: -1.15, x2: 12.28, y2: 0.65, h: 0.44}];
 const DEFAULT_BINDS = {up:"KeyW",down:"KeyS",left:"KeyA",right:"KeyD",jump:"Space",sprint:"ShiftLeft",pickup:"KeyE",talk:"KeyF",tasks:"KeyV",map:"KeyM",settings:"KeyC",hide:"KeyH",slot1:"F1",slot2:"F2",slot3:"F3",slot4:"F4",slot5:"F5",slot6:"F6"};
+DEFAULT_BINDS.view = "KeyB";
 const BIND_ORDER = Object.keys(DEFAULT_BINDS);
 const BIND_CODE = /^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-2])|Shift(Left|Right)|Space)$/;
 const MUSIC_FILES = {day:"白日散步", hearth:"炉边", night:"雪夜", show:"木偶戏", quiet:"安静"};
@@ -163,6 +164,7 @@ class App {
     this.guardCone = null;
     this.raycaster = new THREE.Raycaster();
     this.yaw = 2.5; this.pitch = .42; this.dist = 3.6;
+    this.eyePitch = 0;
     // 渲染分辨率系数：卡顿时下调、流畅后回升，高分屏核显不必手动降画质。
     this.renderScale = 1; this.frameCost = 0; this.scaleCooldown = 0;
     this.position = [0, 0]; this.foot = 0; this.stepLift = 0;
@@ -196,6 +198,7 @@ class App {
     return {lang: saved.lang === "en" ? "en" : "zh", music:["auto","day","hearth","night","show","quiet"].includes(saved.music) ? saved.music : "auto",
             volume: Number.isFinite(saved.volume) ? clamp(saved.volume, 0, 1) : .7, binds,
             cam:["near","mid","far"].includes(saved.cam) ? saved.cam : "mid",
+            indoorFirst: saved.indoorFirst === true,
             weather:saved.weather === "cycle" ? "cycle" : "story",
             sound: saved.sound !== false};
   }
@@ -209,6 +212,7 @@ class App {
     document.querySelectorAll("[data-i18n-placeholder]").forEach(el => { el.placeholder = this.t(el.dataset.i18nPlaceholder); });
     document.querySelectorAll("[data-i18n-aria]").forEach(el => { el.setAttribute("aria-label", this.t(el.dataset.i18nAria)); });
     document.title = this.t("ui.title");
+    this.syncViewButton();
     this.syncSoundLabel();
   }
 
@@ -235,6 +239,19 @@ class App {
     $("entry").hidden = false;
   }
   setupAuthUI() {
+    const entry = $("entry"), film = $("entry-film");
+    const motion = matchMedia("(prefers-reduced-motion: reduce)");
+    const canPlay = () => !entry.hidden && !document.hidden && !motion.matches;
+    const syncFilm = () => {
+      if (!canPlay()) { film.pause(); film.hidden = true; return; }
+      if (!film.hasAttribute("src")) film.src = "/game/login-night.mp4";
+      film.play().catch(() => { if (film.paused) film.hidden = true; });
+    };
+    film.onplaying = () => { film.hidden = !canPlay(); };
+    film.onerror = () => { film.hidden = true; };
+    new MutationObserver(syncFilm).observe(entry, {attributes:true, attributeFilter:["hidden"]});
+    document.addEventListener("visibilitychange", syncFilm);
+    motion.addEventListener("change", syncFilm);
     $("login-tab").onclick = () => this.authTab(false);
     $("register-tab").onclick = () => this.authTab(true);
     $("toggle-password").onclick = () => {
@@ -1209,8 +1226,32 @@ class App {
     }
     this.state = state;
   }
+  canSwitchView() {
+    return !!this.nav && this.currentMap !== "town" && !this.cinema;
+  }
+  firstPerson() { return this.canSwitchView() && this.prefs.indoorFirst; }
+  syncViewButton() {
+    const button = $("switch-view");
+    button.hidden = !this.canSwitchView();
+    button.textContent = `${this.t(this.firstPerson() ? "view.to-third" : "view.to-first")} ${this.keyLabel(this.bindings().view)}`;
+  }
+  toggleView() {
+    if (!this.canSwitchView() || !$("loading").hidden) return;
+    this.prefs.indoorFirst = !this.prefs.indoorFirst;
+    this.savePrefs();
+    this.syncViewButton();
+  }
   updateCamera(dt) {
     if (!this.nav) return;
+    const first = this.firstPerson();
+    const switched = this.wasFirst !== first;
+    if (switched || this.viewAvailable !== this.canSwitchView()) {
+      this.wasFirst = first;
+      this.viewAvailable = this.canSwitchView();
+      this.avatar.visible = !first;
+      this.syncViewButton();
+    }
+    this.landingTime = Math.max(0, (this.landingTime || 0) - dt);
     const cinema = this.cinema;
     if (cinema) { this.cineCamera(); return; }
     const ride = this.state?.progress?.carousel_at;
@@ -1222,12 +1263,24 @@ class App {
       return;
     }
     const pivotY = this.foot + 1.55;
+    if (first) {
+      const [x,y] = this.position;
+      let eyeY = this.foot + this.jumpY + 1.38;
+      if (this.currentMap === "flower" && this.currentLevel === 0) {
+        for (const [x0,y0,x1,y1,bottom] of this.currentData.loftSlabs || [])
+          if (this.foot < bottom && x0 <= x && x <= x1 && y0 <= y && y <= y1)
+            eyeY = Math.min(eyeY, bottom - .16);
+      }
+      this.camera.position.set(x, eyeY, -y);
+      this.camera.rotation.set(-this.eyePitch, this.yaw, 0, "YXZ");
+      return;
+    }
     const pivot = new THREE.Vector3(this.position[0], pivotY, -this.position[1]);
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
     const dir = new THREE.Vector3(Math.sin(this.yaw) * cp, sp, Math.cos(this.yaw) * cp);
     const shoulder = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).multiplyScalar(.45);
     const target = pivot.clone().addScaledVector(dir, this.dist).add(shoulder);
-    const next = this.camera.position.clone().lerp(target, Math.min(1, dt * 18));
+    const next = switched ? target : this.camera.position.clone().lerp(target, Math.min(1, dt * 18));
     // Validate the smoothed position, including shoulder offset, against this frame's walls.
     const boom = next.sub(pivot);
     const length = boom.length();
@@ -1240,7 +1293,6 @@ class App {
         fraction = Math.max(0, (i - 1) / steps - .09 / (length || 1));
         break;
       }
-      this.landingTime = Math.max(0,(this.landingTime || 0)-dt);
     }
     this.camera.position.copy(pivot).addScaledVector(boom, fraction);
     // 楼板在一楼也可见，镜头不得从下方穿到板面上。
@@ -1339,6 +1391,7 @@ class App {
     this.resize();
     addEventListener("blur", () => this.keys.clear());
     addEventListener("keydown", event => {
+      if (event.defaultPrevented) return;
       const typing = event.target.tagName === "INPUT" || event.target.tagName === "TEXTAREA" || event.target.tagName === "SELECT";
       // 按 Esc 先关掉打开的面板与对话框（含诺拉的聊天框），输入框里也生效。
       if (event.code === "Escape" && this.closeOverlays()) {
@@ -1351,6 +1404,7 @@ class App {
       if ($("game-screen").hidden) return;
       this.keys.add(event.code);
       if (event.repeat) return;
+      if (event.code === b.view) this.toggleView();
       if (event.code === b.jump) this.startJump();
       if (event.code === b.pickup) { this.interact(); this.beginHold(); }
       if (event.code === b.talk) { const best = this.candidates()[0]; if (best?.obj.id === "nora") { $("chat-box").hidden = !$("chat-box").hidden; $("chat-input").focus(); } }
@@ -1375,14 +1429,14 @@ class App {
     let drag = null;
     canvas.addEventListener("pointerdown", event => {
       if (document.pointerLockElement === canvas) return;
-      drag = {x:event.clientX, y:event.clientY, yaw:this.yaw, pitch:this.pitch, moved:false};
+      drag = {x:event.clientX, y:event.clientY, yaw:this.yaw, pitch:this.firstPerson() ? this.eyePitch : this.pitch, moved:false};
     });
     canvas.addEventListener("pointermove", event => {
       if (!drag) return;
       const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
       if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
       this.yaw = drag.yaw - dx * .006;
-      this.pitch = clamp(drag.pitch + dy * .004, .04, 1.25);
+      this.setLookPitch(drag.pitch + dy * .004);
     });
     canvas.addEventListener("pointerup", event => {
       if (drag && !drag.moved) {
@@ -1402,6 +1456,7 @@ class App {
     });
     canvas.addEventListener("wheel", event => {
       event.preventDefault();
+      if (this.firstPerson()) return;
       this.dist = clamp(this.dist * Math.exp(event.deltaY * .001), 1.6, 9);
     }, {passive:false});
     $("interact").onclick = () => this.interact();
@@ -1430,6 +1485,7 @@ class App {
     $("game-sound").onclick = () => this.setSound(!this.musicOn);
     // 右上角的地图、任务、设置三个按钮要能点开面板（键盘 M / V / C 也走同一套开关）。
     $("open-map").onclick = () => this.togglePanel("map-panel");
+    $("switch-view").onclick = () => this.toggleView();
     $("open-tasks").onclick = () => this.togglePanel("task-panel");
     $("open-settings").onclick = () => this.togglePanel("settings-panel");
     $("restart").onclick = () => this.action("restart", {});
@@ -1440,7 +1496,11 @@ class App {
   }
   look(dx, dy) {
     this.yaw -= dx * .0026;
-    this.pitch = clamp(this.pitch + dy * .0022, .04, 1.25);
+    this.setLookPitch((this.firstPerson() ? this.eyePitch : this.pitch) + dy * .0022);
+  }
+  setLookPitch(value) {
+    if (this.firstPerson()) this.eyePitch = clamp(value, -1.4, 1.4);
+    else this.pitch = clamp(value, .04, 1.25);
   }
   togglePanel(id) {
     const panel = $(id);
@@ -1558,8 +1618,10 @@ class App {
     $("volume").value = Math.round(this.prefs.volume * 100);
     $("volume-label").textContent = Math.round(this.prefs.volume * 100) + "%";
     const board = $("bind-list");
+    this.syncViewButton();
     board.replaceChildren();
     const labels = {up:"前进",down:"后退",left:"左移",right:"右移",jump:"跳跃",sprint:"加速",pickup:"互动",talk:"对话",tasks:"任务",map:"地图",settings:"设置",hide:"躲藏",slot1:"物品1",slot2:"物品2",slot3:"物品3",slot4:"物品4",slot5:"物品5",slot6:"物品6"};
+    labels.view = this.t("view.bind");
     for (const id of BIND_ORDER) {
       const row = document.createElement("button");
       row.type = "button";

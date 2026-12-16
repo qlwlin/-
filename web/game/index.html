@@ -11,6 +11,7 @@
   <main>
     <!-- 登录 -->
     <section id="entry" class="screen entry" hidden>
+      <video id="entry-film" muted loop playsinline preload="none" aria-hidden="true" hidden></video>
       <div class="shade"></div>
       <header class="top-line"><span class="wordmark">APPLE TOWN <b>苹果镇</b></span><span data-i18n="ui.header-note">一段小镇的圣诞故事 · 01</span></header>
       <div class="story">
@@ -57,6 +58,7 @@
       <header class="hud-top">
         <div class="where"><span class="kicker">APPLE TOWN / 3D</span><strong id="location">苹果镇</strong><span id="phase-name"></span></div>
         <nav class="hud-menu">
+          <button id="switch-view" type="button" hidden>切到第一人称 B</button>
           <button id="open-map" type="button" data-i18n="ui.map-btn">地图 M</button>
           <button id="open-tasks" type="button" data-i18n="ui.tasks-btn">任务 V</button>
           <button id="open-settings" type="button" data-i18n="ui.settings-btn">设置 C</button>
