@@ -199,6 +199,9 @@ class App {
             volume: Number.isFinite(saved.volume) ? clamp(saved.volume, 0, 1) : .7, binds,
             cam:["near","mid","far"].includes(saved.cam) ? saved.cam : "mid",
             indoorFirst: saved.indoorFirst === true,
+            comfort: saved.comfort !== false, focusDot: saved.focusDot !== false,
+            lookX: Number.isFinite(saved.lookX) ? clamp(saved.lookX,25,150) : null,
+            lookY: Number.isFinite(saved.lookY) ? clamp(saved.lookY,25,150) : null,
             weather:saved.weather === "cycle" ? "cycle" : "story",
             sound: saved.sound !== false};
   }
@@ -523,6 +526,7 @@ class App {
     document.body.dataset.loading = "false";
   }
   setNav(info, position) {
+    this.resetComfortCamera();
     this.nav = new Navigation(this.currentData.levels[info.level]);
     this.position = position.slice();
     const spot = this.standNear(position);
@@ -1241,10 +1245,16 @@ class App {
     this.savePrefs();
     this.syncViewButton();
   }
+  resetComfortCamera() {
+    this.boomDistance = null;
+    this.clearanceTime = 0;
+    this.eyeFloor = null;
+  }
   updateCamera(dt) {
     if (!this.nav) return;
     const first = this.firstPerson();
     const switched = this.wasFirst !== first;
+    if (switched) this.resetComfortCamera();
     if (switched || this.viewAvailable !== this.canSwitchView()) {
       this.wasFirst = first;
       this.viewAvailable = this.canSwitchView();
@@ -1253,10 +1263,13 @@ class App {
     }
     this.landingTime = Math.max(0, (this.landingTime || 0) - dt);
     const cinema = this.cinema;
-    if (cinema) { this.cineCamera(); return; }
+    $("focus-dot").hidden = !(first && this.prefs.focusDot);
+    $("shot-fade").hidden = !(cinema && this.prefs.comfort);
+    if (cinema) { this.boomDistance = null; this.cineCamera(); return; }
     const ride = this.state?.progress?.carousel_at;
     const riding = ride && (Date.now() / 1000 - ride) < 7 && this.state.progress.scene === "town";
     if (riding) {
+      this.boomDistance = null;
       // 坐木马：镜头固定在木马外侧的观众位，看着木马转。
       // 玩家自己的位置和朝向完全不参与，所以不会出现「人物自己转起来」。
       this.rideCamera(dt, Date.now() / 1000 - ride);
@@ -1265,7 +1278,10 @@ class App {
     const pivotY = this.foot + 1.55;
     if (first) {
       const [x,y] = this.position;
-      let eyeY = this.foot + this.jumpY + 1.38;
+      if (!this.prefs.comfort || this.eyeFloor == null || Math.abs(this.foot - this.eyeFloor) > .7)
+        this.eyeFloor = this.foot;
+      else this.eyeFloor += (this.foot - this.eyeFloor) * -Math.expm1(-dt * 9);
+      let eyeY = this.eyeFloor + this.jumpY + 1.38;
       if (this.currentMap === "flower" && this.currentLevel === 0) {
         for (const [x0,y0,x1,y1,bottom] of this.currentData.loftSlabs || [])
           if (this.foot < bottom && x0 <= x && x <= x1 && y0 <= y && y <= y1)
@@ -1280,7 +1296,7 @@ class App {
     const dir = new THREE.Vector3(Math.sin(this.yaw) * cp, sp, Math.cos(this.yaw) * cp);
     const shoulder = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).multiplyScalar(.45);
     const target = pivot.clone().addScaledVector(dir, this.dist).add(shoulder);
-    const next = switched ? target : this.camera.position.clone().lerp(target, Math.min(1, dt * 18));
+    const next = switched || this.prefs.comfort ? target : this.camera.position.clone().lerp(target, Math.min(1, dt * 18));
     // Validate the smoothed position, including shoulder offset, against this frame's walls.
     const boom = next.sub(pivot);
     const length = boom.length();
@@ -1293,6 +1309,20 @@ class App {
         fraction = Math.max(0, (i - 1) / steps - .09 / (length || 1));
         break;
       }
+    }
+    if (this.prefs.comfort) {
+      const safe = length * fraction;
+      // 遇墙立即收近；墙角连续让出空间后才限速回伸。
+      if (this.boomDistance == null || safe <= this.boomDistance) {
+        this.boomDistance = safe;
+        this.clearanceTime = 0;
+      } else if (safe - this.boomDistance > .04) {
+        this.clearanceTime += dt;
+        if (this.clearanceTime >= .22) this.boomDistance = Math.min(safe, this.boomDistance + dt * 2);
+      } else {
+        this.clearanceTime = 0;
+      }
+      fraction = this.boomDistance / (length || 1);
     }
     this.camera.position.copy(pivot).addScaledVector(boom, fraction);
     // 楼板在一楼也可见，镜头不得从下方穿到板面上。
@@ -1307,6 +1337,11 @@ class App {
     this.camera.lookAt(look);
   }
   rideCamera(dt, elapsed) {
+    if (this.prefs.comfort) {
+      this.camera.position.set(0, 3.6, 10.2);
+      this.camera.lookAt(0, 1.9, -1.2);
+      return;
+    }
     // 木马中心在 (0, 1.2)，半径约 3.7 米。镜头站到南侧 9 米外略高，
     // 缓慢横移一点表现“转起来”，但绝不围着玩家打转。
     const t = Math.min(1, Math.max(0, elapsed / 7));
@@ -1328,7 +1363,11 @@ class App {
       [0, 3.4, 5.2, 0, 1.3, -2.0],
     ];
     const [px, py, pz, lx, ly, lz] = positions[shot];
-    this.camera.position.lerp(new THREE.Vector3(px, py, pz), .06);
+    if (this.prefs.comfort) {
+      const fromCut = Math.min(Math.abs(t), Math.abs(t - 12), Math.abs(t - 29));
+      $("shot-fade").style.opacity = String(clamp(1 - fromCut / .25, 0, 1));
+      this.camera.position.set(px, py, pz);
+    } else this.camera.position.lerp(new THREE.Vector3(px, py, pz), .06);
     this.camera.lookAt(lx, ly, lz);
   }
 
@@ -1435,8 +1474,8 @@ class App {
       if (!drag) return;
       const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
       if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
-      this.yaw = drag.yaw - dx * .006;
-      this.setLookPitch(drag.pitch + dy * .004);
+      this.yaw = drag.yaw - dx * .006 * this.lookScale("lookX");
+      this.setLookPitch(drag.pitch + dy * .004 * this.lookScale("lookY"));
     });
     canvas.addEventListener("pointerup", event => {
       if (drag && !drag.moved) {
@@ -1494,9 +1533,12 @@ class App {
     this.setupSettings();
     this.renderMap();
   }
+  lookScale(axis) {
+    return (this.prefs[axis] ?? (this.prefs.comfort ? (axis === "lookX" ? 65 : 55) : 100)) / 100;
+  }
   look(dx, dy) {
-    this.yaw -= dx * .0026;
-    this.setLookPitch((this.firstPerson() ? this.eyePitch : this.pitch) + dy * .0022);
+    this.yaw -= dx * .0026 * this.lookScale("lookX");
+    this.setLookPitch((this.firstPerson() ? this.eyePitch : this.pitch) + dy * .0022 * this.lookScale("lookY"));
   }
   setLookPitch(value) {
     if (this.firstPerson()) this.eyePitch = clamp(value, -1.4, 1.4);
@@ -1574,6 +1616,16 @@ class App {
       this.prefs.lang = button.dataset.lang;
       this.savePrefs(); this.applyI18n(); this.applyState(this.state, true); this.renderSettings(); this.renderMap();
     };
+    for (const id of ["comfort", "focusDot"]) $(id).onchange = () => {
+      this.prefs[id] = $(id).checked;
+      if (id === "comfort") this.resetComfortCamera();
+      this.savePrefs(); this.renderSettings();
+    };
+    for (const axis of ["lookX","lookY"]) $(axis).oninput = () => {
+      this.prefs[axis] = Number($(axis).value);
+      $(axis + "-value").value = $(axis).value + "%";
+      this.savePrefs();
+    };
     $("cam-options").onclick = event => {
       const button = event.target.closest("[data-cam]");
       if (!button) return;
@@ -1612,6 +1664,11 @@ class App {
   }
   renderSettings() {
     $("weather-mode").value = this.prefs.weather;
+    for (const id of ["comfort", "focusDot"]) $(id).checked = this.prefs[id];
+    for (const axis of ["lookX","lookY"]) {
+      $(axis).value = Math.round(this.lookScale(axis) * 100);
+      $(axis + "-value").value = $(axis).value + "%";
+    }
     document.querySelectorAll("#music-options button").forEach(b => b.classList.toggle("active", b.dataset.music === this.prefs.music));
     document.querySelectorAll("#lang-options button").forEach(b => b.classList.toggle("active", b.dataset.lang === this.prefs.lang));
     document.querySelectorAll("#cam-options button").forEach(b => b.classList.toggle("active", b.dataset.cam === this.prefs.cam));
