@@ -58,6 +58,12 @@ RESIDENTS = {
     "ada": ("艾达", ["线在还书车下面那格。颜料？我找找。", "手工类的旧杂志我都给她留着了。", "书籍最能陶冶情操，你说是吧。"]),
     "gwen": ("格温", ["袜子随便挑，线也随便。先把针穿上。", "缝歪了也没事，木偶不看这个。", "我这儿还剩点红布头，你要不要？"]),
 }
+# 镇上的人随口给出的线索：第一次搭话时记进清单，和诺拉的谈话、练习本互为补充。
+RESIDENT_CLUES = {
+    "rose": "萝丝说：诺拉最近本子不离手，像是在写一出雪夜的木偶戏。",
+    "hank": "汉克说：她想要一个能立起来的背景，纸板就够。",
+    "ada": "艾达说：缝木偶的步骤写在手工旧杂志里，线放在还书车下面。",
+}
 
 
 class RuleError(Exception):
@@ -186,7 +192,7 @@ NORA_TOWN_LABEL = {"square": "广场", "park": "公园", "flower": "花店"}
 def new_game(alias=""):
     return dict(schema=VERSION, story="puppet", alias=alias, scene="town",
                 position=[36.08, 39.60], phase="morning", inventory={}, carrying=None,
-                glasses=False, picked=[], met_nora=False, clues=[], journal="", chat=[], ground=[],
+                glasses=False, picked=[], met_nora=False, stage_seen=False, clues=[], journal="", chat=[], ground=[],
                 prepared=dict(puppets=False, backdrop=False, curtain=False, lights=False, cookies=False),
                 puppet_count=0, sew_step=0, light_repairs=0, bake_step=0, oven_at=None,
                 card_step=0, cover=None, card_placed=False, ending=False, cutscene_at=None,
@@ -390,7 +396,7 @@ def goal(p):
     if not p["glasses"] and not p["ending"]:
         return "戴上墨镜，孩子们才认不出你"
     if not p["met_nora"]:
-        return "去诺拉家看看 · 她的房间在二楼"
+        return "去诺拉房间翻翻她的练习本，找点线索"
     if p["ending"]:
         return "演出结束了，去听听居民们说什么"
     if p["phase"] == "night":
@@ -726,6 +732,11 @@ def act(p, data, ai=None, now=None):
         if obj["dest"] == "night_home":
             p["night_entered_at"] = p.get("night_entered_at") or now
         p["talks"] = {}
+        # 第一次走进社区中心，看见那座空舞台：新手引导到这里结束，任务面板正式解锁。
+        if obj["dest"] == "community" and not p.get("stage_seen"):
+            p["stage_seen"] = True
+            say(p, "舞台空着，台口只剩下幕杆和几个挂点。这样的地方，正好摆得下诺拉想要的那出戏。", "旁白")
+            return
         say(p, SCENES[p["scene"]]["name"] + "。")
         return
     if kind == "painting" and key.startswith("save"):
@@ -930,6 +941,10 @@ def resident(p, key):
     p["talks"][key] = count + 1
     index = 2 if p["ending"] else 1 if any(p["prepared"].values()) else 0
     say(p, lines[index] if count < 2 else "他好像正忙着。", name)
+    # 镇上的人随口提一句，聊过就记进「摘录的线索」，凑齐诺拉想要的东西。
+    clue = RESIDENT_CLUES.get(key)
+    if clue and count == 0 and clue not in p["clues"]:
+        p["clues"].append(clue)
 
 
 def baking(p, key, now):

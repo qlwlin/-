@@ -698,21 +698,38 @@ class App {
     $("current-goal").textContent = this.tr(this.state.world.goal) || this.state.world.goal;
     const list = $("task-list");
     list.replaceChildren();
+    // 大任务常驻置顶：整场故事就是给诺拉送一份礼物。
+    const big = document.createElement("div");
+    big.className = "task-big" + (p.card_placed || p.ending ? " done" : "");
+    const bigText = this.t("task.big");
+    big.textContent = bigText === "task.big" ? "给小女孩送礼物" : bigText;
+    list.append(big);
     const modules = [["puppets","缝三只木偶，一只给圣诞老人，两只给孩子"],["backdrop","挂上舞台的背景，让雪夜有地方落"],["curtain","缝一条布帘，等它拉开"],["lights","把旧灯串点亮"],["cookies","烤一点圣诞点心，放在台口"]];
-    for (const [key, label] of modules) {
+    // 新手引导还没走到社区中心：清单先不展开，只留一行提示。
+    // 老存档没有 stage_seen 字段，只要已经动过手或过了上午，就当作已解锁。
+    const unlocked = !!p.stage_seen || Object.values(p.prepared || {}).some(Boolean) || p.phase !== "morning";
+    if (!unlocked) {
       const row = document.createElement("div");
-      const text = this.t("task." + key);
-      row.textContent = text === "task." + key ? label : text;
-      row.className = p.prepared[key] ? "done" : "";
+      row.className = "muted";
+      const locked = this.t("task.locked");
+      row.textContent = locked === "task.locked" ? "先跟着指引走 · 到社区中心再说布置的事" : locked;
       list.append(row);
-    }
-    // 五件都做好之后，清单最后才出现「送贺卡」这一条。
-    if (modules.every(([key]) => p.prepared[key]) || ["dusk","night"].includes(p.phase) || p.ending) {
-      const row = document.createElement("div");
-      const card = this.t("task.card");
-      row.textContent = card === "task.card" ? "把贺卡送到诺拉手里" : card;
-      row.className = (p.card_placed || p.ending) ? "done" : "";
-      list.append(row);
+    } else {
+      for (const [key, label] of modules) {
+        const row = document.createElement("div");
+        const text = this.t("task." + key);
+        row.textContent = text === "task." + key ? label : text;
+        row.className = p.prepared[key] ? "done" : "";
+        list.append(row);
+      }
+      // 五件都做好之后，清单最后才出现「送贺卡」这一条。
+      if (modules.every(([key]) => p.prepared[key]) || ["dusk","night"].includes(p.phase) || p.ending) {
+        const row = document.createElement("div");
+        const card = this.t("task.card");
+        row.textContent = card === "task.card" ? "把贺卡送到诺拉手里" : card;
+        row.className = (p.card_placed || p.ending) ? "done" : "";
+        list.append(row);
+      }
     }
     const objective = $("objective");
     const goal = this.state.world.goal || "";
