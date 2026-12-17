@@ -1346,6 +1346,17 @@ class App {
       };
       if (kind === "door") { tone("sawtooth", 150, 0, .5, .045, 70); tone("sine", 80, .42, .18, .1, 55); }
       else if (kind === "whoosh") noise(.45, .06, 900, 2600);
+      else if (kind === "bell") {
+        // 教堂钟：低频基音叠金属泛音，敲两下，尾音拖长。
+        const strike = at => {
+          tone("sine", 196, at, 3.4, .07);
+          tone("sine", 392, at, 2.6, .045);
+          tone("sine", 587, at, 1.9, .028);
+          tone("sine", 941, at, 1.2, .015);
+          noise(.18, .02, 2200, 1200, at);
+        };
+        strike(0); strike(2.5);
+      }
       else if (kind === "chime") { tone("sine", 660, 0, 1.1, .06); tone("sine", 990, .18, 1.0, .045); tone("sine", 440, .02, 1.2, .035); }
       else if (kind === "wind") noise(2.3, .08, 420, 950);
       else if (kind === "curtain") noise(1.6, .05, 500, 1500);
@@ -1518,12 +1529,15 @@ class App {
   }
 
   // ---------- 剧情过场 ----------
-  // 开场空镜：小镇全景 → 花店二楼（诺拉家的窗）→ 社区中心空舞台。
+  // 开场空镜：小镇全景 → 广场 → 花店二楼（诺拉家的窗）→ 面包房 → 社区中心空舞台。
+  // 五镜各三四秒，镜头一路缓缓掠过去；跨城的几段会自己抬高绕开屋顶（见 playStory 的 arc）。
   introShots() {
     return [
-      {dur: 3200, cam: [18, 16, 28], look: [-4, 1.5, 2], text: "story.intro-1", sfx: function() { this.playSfx("wind"); }},
-      {dur: 3000, cam: [-20, 5.2, 30], look: [-30.16, 4.2, 20.52], text: "story.intro-2"},
-      {dur: 3000, cam: [4, 6, 9], look: [-9.2, 3.8, -1.5], text: "story.intro-3", sfx: function() { this.playSfx("chime"); }},
+      {dur: 4200, cam: [20, 17, 30], look: [-4, 1.5, 2], text: "story.intro-1", sfx: function() { this.playSfx("bell"); this.playSfx("wind"); }},
+      {dur: 3600, cam: [10, 12, 18], look: [-2, 3, 2], text: "story.intro-2"},
+      {dur: 4200, cam: [-20, 5.2, 30], look: [-30.16, 4.2, 20.52], text: "story.intro-3"},
+      {dur: 3800, cam: [26, 5.2, 24], look: [20.7, 3.6, 15.7], text: "story.intro-4", sfx: function() { this.playSfx("bell"); }},
+      {dur: 4600, cam: [4, 6, 9], look: [-9.2, 3.8, -1.5], text: "story.intro-5", sfx: function() { this.playSfx("chime"); }},
     ];
   }
   // 放卡之夜机位：二楼地板高度从导航取；床在房间左侧深处（约 -0.9, 1.5）。
@@ -1565,15 +1579,28 @@ class App {
     $("cinema-progress").hidden = true;
     try {
       for (const shot of shots) {
-        $("cinema-text").textContent = this.t(shot.text);
         if (shot.sfx) shot.sfx.call(this);
         const target = new THREE.Vector3(...shot.cam);
         const lookTo = new THREE.Vector3(...shot.look);
         const from = this.camera.position.clone();
         const lookFrom = this.lastLook?.clone() ?? lookTo.clone();
+        // 跨得远的一镜抬高走弧线，绕开屋顶，也更像摇臂。
+        const span = Math.hypot(target.x - from.x, target.z - from.z);
+        const arc = span > 16 ? new THREE.Vector3((from.x + target.x) / 2, Math.max(from.y, target.y, 11) + 5, (from.z + target.z) / 2) : null;
+        // 字幕等镜头快到位再上，免得台词还说着上一处、画面已经飘走。
+        let textShown = false;
         await this.playTween(shot.dur, t => {
-          const k = Math.min(1, t * 1.7);
-          this.camera.position.copy(from.clone().lerp(target, k));
+          // 缓入缓出滑到机位，剩下两成时间停稳，留出看画面的余地。
+          const k = Math.min(1, t / .78);
+          if (!textShown && k > .88) { $("cinema-text").textContent = this.t(shot.text); textShown = true; }
+          if (arc) {
+            const u = 1 - k;
+            this.camera.position.set(
+              u * u * from.x + 2 * u * k * arc.x + k * k * target.x,
+              u * u * from.y + 2 * u * k * arc.y + k * k * target.y,
+              u * u * from.z + 2 * u * k * arc.z + k * k * target.z);
+          }
+          else this.camera.position.copy(from.clone().lerp(target, k));
           this.lastLook = lookFrom.clone().lerp(lookTo, k);
           this.camera.lookAt(this.lastLook);
           if (this.storyFill) this.storyFill.position.copy(this.camera.position).add(new THREE.Vector3(0, .3, 0));
