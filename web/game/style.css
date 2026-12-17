@@ -67,6 +67,7 @@ h1,h2,h3{font-weight:600;margin:.4em 0}
 .letter p{font-size:14px;margin:10px 0}
 .letter .sign{text-align:right;color:#6b5f4c}
 .letter button{margin-top:18px;width:100%;padding:10px;background:#8c4c42;color:#f6efdc;border:0;font-size:14px;cursor:pointer}
+.fade{position:absolute;inset:0;background:#0a0f0d;opacity:0;pointer-events:none;transition:opacity .3s linear;z-index:45}
 .interact{position:absolute;bottom:114px;left:50%;transform:translateX(-50%);background:#e0d5b9;color:#41403a;border:2px solid #8c4c42;font-size:14px;padding:8px 22px;box-shadow:4px 4px 0 #17211f88}
 .hold{position:absolute;bottom:100px;left:50%;transform:translateX(-50%);width:180px;height:8px;background:#1c2824cc;border:1px solid #b4a986}
 .hold span{display:block;height:100%;width:0;background:var(--wine)}

@@ -10,6 +10,15 @@ const JUMP_SPEED = 5.1;
 const GRAVITY = 15;
 // 实体化的门槛：图书馆与面包房之间通往广场的豁口矮栏，走路过不去，跳起来才能越过。
 const THRESHOLDS = [{x1: 11.72, y1: -1.15, x2: 12.28, y2: 0.65, h: 0.44}];
+// 衔接动画用的门扇网格名：镇上各建筑的外门 + 各室内场景的回门。
+const DOOR_MESHES = {
+  town: {flower:["FS_door_mul"], bakery:["Bakery_doorx_leaf"], workshop:["RowS_01_door_leaf"], library:["Library_doorleafx"], community:["Hall_Door"]},
+  flower: {out:["Shop_Door_Glass"]},
+  bakery: {out:["Shop_Door_Glass.001"]},
+  workshop: {out:["Front_Door_Leaf.001"]},
+  library: {out:["Front_Door_Leaf"]},
+  community: {out:["Hall_Door_Leaf"]},
+};
 const DEFAULT_BINDS = {up:"KeyW",down:"KeyS",left:"KeyA",right:"KeyD",jump:"Space",sprint:"ShiftLeft",pickup:"KeyE",talk:"KeyF",tasks:"KeyV",map:"KeyM",settings:"KeyC",hide:"KeyH",slot1:"F1",slot2:"F2",slot3:"F3",slot4:"F4",slot5:"F5",slot6:"F6"};
 const BIND_ORDER = Object.keys(DEFAULT_BINDS);
 const BIND_CODE = /^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-2])|Shift(Left|Right)|Space)$/;
@@ -149,6 +158,8 @@ class App {
     this.holdStart = 0;
     this.route = []; this.goal = null;
     this.currentMap = null; this.currentLevel = 0;
+    // 衔接小动画：transition 为真时移动与常规运镜都暂停，交给动画器。
+    this.transition = false; this.descended = false; this.curtains = null;
     this.setupGameUI();
     this.applyI18n();
     // 浏览器的自动播放限制：页面要有一次点击或按键才允许出声。这里等第一次操作后补上音乐。
@@ -488,6 +499,12 @@ class App {
     this.foot = this.nav.elevation(...this.position) ?? 0;
     this.route = []; this.goal = null;
     this.lightScene(info);
+    // 开场降落：第一次站在小镇上（且已取化名）时，镜头从上空缓缓落下来。
+    this.curtains = null;
+    if (info.map === "town" && !this.descended && this.state?.progress?.alias) {
+      this.descended = true;
+      this.descend();
+    }
   }
 
   // 存档点若落在实体格里（碰撞网格更新过），就近落到能站的一格，别让人一进来就动不了。
@@ -567,7 +584,11 @@ class App {
       this.markers.forEach(marker => { this.scene.remove(marker.group); marker.dispose(); });
       this.markers.clear();
     }
-    if (initial || previous?.progress?.phase !== p.phase) this.lightScene(info);
+    if (initial || previous?.progress?.phase !== p.phase) {
+      this.lightScene(info);
+      // 同一场景里时段变了（上午→黄昏等）：来一次"时间流过"的暗场呼吸。
+      if (!initial && previous && previous.progress.scene === p.scene) this.phaseShift();
+    }
     this.syncMarkers(state.world.objects);
     this.syncFigures(state);
     this.syncHud(p);
@@ -578,6 +599,11 @@ class App {
     if (p.cutscene_at && !p.ending) this.cinema = {start:p.cutscene_at};
     else if (p.ending) { this.cinema = null; $("cinema").hidden = true; }
     $("save-status").textContent = this.state.updated_at ? "" : "";
+    // 新故事收完信、取完化名后，从上空降落进小镇。
+    if (previous && !previous.progress.alias && p.alias && !this.descended && p.scene === "town" && this.currentMap === "town") {
+      this.descended = true;
+      this.descend();
+    }
     if (!p.alias && !this.aliasShown) {
       this.aliasShown = true;
       // 新故事先读萝丝代写的那封信，收起信纸再取白天的化名。
@@ -841,9 +867,9 @@ class App {
   }
   async interact() {
     const best = this.candidates()[0];
-    if (!best || this.busy) return;
+    if (!best || this.busy || this.transition) return;
     const obj = best.obj;
-    if (obj.kind === "door") { await this.action("interact", {target:obj.id}); return; }
+    if (obj.kind === "door") { await this.enterDoor(obj); return; }
     if (obj.id === "carousel") {
       this.choose(this.t("choice.horse"), ["栗色小马","白色小马","灰色小马"].map(l => ({label:this.tr(l) || l, value:l})),
         value => this.action("interact", {target:"carousel", choice:value}));
@@ -1012,7 +1038,7 @@ class App {
   }
   startJump() {
     // 只有踩在地面上才能起跳，空中不能二段跳；过场、旋转木马和场景未加载时也不响应。
-    if (!this.nav || this.jumpY > 0 || this.jumpVel) return;
+    if (!this.nav || this.transition || this.jumpY > 0 || this.jumpVel) return;
     if (this.state?.progress?.cutscene_at && !this.state?.progress?.ending) return;
     const ride = this.state?.progress?.carousel_at;
     if (ride && (Date.now() / 1000 - ride) < 7 && this.state.progress.scene === "town") return;
@@ -1020,7 +1046,7 @@ class App {
   }
   updateMovement(dt) {
     // 走路不跟网络请求绑在一起。公网往返要几百毫秒，若用 busy 卡住，人就会一顿一顿，甚至完全迈不开步。
-    if (!this.nav || (this.state?.progress?.cutscene_at && !this.state?.progress?.ending)) return;
+    if (!this.nav || this.transition || (this.state?.progress?.cutscene_at && !this.state?.progress?.ending)) return;
     const locked = !!this.state?.world?.blocked;
     let moved = false;
     const direction = this.inputDirection();
@@ -1172,8 +1198,17 @@ class App {
   }
   updateCamera(dt) {
     if (!this.nav) return;
+    // 开场信纸还摊开着：镜头停在小镇上空，等收信后一起降下去。
+    if (!$("letter").hidden) {
+      const pivotY = this.foot + 1.55;
+      const pivot = new THREE.Vector3(this.position[0], pivotY, -this.position[1]);
+      this.camera.position.set(pivot.x + 6.5, pivot.y + 22, pivot.z + 11);
+      this.camera.lookAt(pivot.x, pivot.y, pivot.z);
+      return;
+    }
     const cinema = this.cinema;
     if (cinema) { this.cineCamera(); return; }
+    if (this.transition) return;
     const ride = this.state?.progress?.carousel_at;
     const riding = ride && (Date.now() / 1000 - ride) < 7 && this.state.progress.scene === "town";
     if (riding) {
@@ -1222,14 +1257,170 @@ class App {
     $("cinema-text").textContent = this.tr(CINEMA_LINES[shot]) || CINEMA_LINES[shot];
     $("cinema-progress").style.setProperty("--shot", (shot + 1) * 33 + "%");
     if (shot !== this.cineShot) { this.cineShot = shot; this.speakBlip(shot === 0 ? 470 : 260); }
+    // 第一镜开头：舞台幕布向两侧缓缓拉开。
+    if (shot === 0 && !this.curtains) this.curtains = this.findCurtains();
+    if (shot === 0 && this.curtains?.length) {
+      const e = Math.min(1, t / 3.4);
+      const ease = e * e * (3 - 2 * e);
+      this.curtains.forEach((c, i) => { c.position.x = c.userData.baseX + (i % 2 ? 1 : -1) * ease * 1.3; });
+    }
     const positions = [
       [0, 4.2, -8.5, 0, 1.4, 2.6],
       [0, 2.6, 1.5, 0, 1.6, 3.6],
       [0, 3.4, 5.2, 0, 1.3, -2.0],
     ];
     const [px, py, pz, lx, ly, lz] = positions[shot];
-    this.camera.position.lerp(new THREE.Vector3(px, py, pz), .06);
+    // 每镜加一点缓慢的呼吸式横移，让固定机位活起来。
+    const sway = [Math.sin(t * .5) * .4, Math.sin(t * .37) * .16, Math.cos(t * .43) * .4];
+    this.camera.position.lerp(new THREE.Vector3(px + sway[0], py + sway[1], pz + sway[2]), .06);
     this.camera.lookAt(lx, ly, lz);
+  }
+
+  // ---------- 衔接小动画 ----------
+  sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+  fadeTo(opacity, ms) {
+    const el = $("fade");
+    el.style.transitionDuration = ms + "ms";
+    el.style.opacity = opacity;
+    return this.sleep(ms + 40);
+  }
+  // requestAnimationFrame 驱动的补间；调用方自己负责 this.transition 的开关。
+  playTween(ms, frame) {
+    const t0 = performance.now();
+    return new Promise(resolve => {
+      const tick = now => {
+        const t = Math.min(1, (now - t0) / ms);
+        frame(t * t * (3 - 2 * t), t);
+        if (t < 1) requestAnimationFrame(tick);
+        else resolve();
+      };
+      requestAnimationFrame(tick);
+    });
+  }
+  findMesh(fragments) {
+    if (!fragments?.length || !this.currentModel) return null;
+    let found = null;
+    this.currentModel.traverse(node => {
+      if (found || !node.isMesh) return;
+      const name = node.name || "";
+      if (fragments.some(f => name === f || name.startsWith(f) || name.includes(f))) found = node;
+    });
+    return found;
+  }
+  findCurtains() {
+    const list = [];
+    this.currentModel?.traverse(node => {
+      if (node.isMesh && /curtain|drape|幕/i.test(node.name || "")) {
+        node.userData.baseX = node.position.x;
+        list.push(node);
+      }
+    });
+    return list.slice(0, 4);
+  }
+  // 绕门框铰链把门扇转开一个角度；镜头顺势向门口推近一点。
+  swingDoor(mesh, angle, ms) {
+    const box = new THREE.Box3().setFromObject(mesh);
+    const hinge = new THREE.Vector3(box.min.x, box.min.y, box.max.z);
+    const parent = mesh.parent;
+    const saved = {pos: mesh.position.clone(), quat: mesh.quaternion.clone()};
+    const wrapper = new THREE.Group();
+    wrapper.position.copy(hinge);
+    parent.add(wrapper);
+    wrapper.attach(mesh);
+    const spot = hinge.clone(); spot.y += 1.3;
+    return this.playTween(ms, t => {
+      wrapper.rotation.y = angle * t;
+      const dir = this.camera.position.clone().sub(spot);
+      if (dir.lengthSq() < .01) dir.set(.3, .4, 1.6);
+      dir.setLength(1.35);
+      this.camera.position.lerp(spot.clone().add(dir), .14);
+      this.camera.lookAt(hinge.x, hinge.y + 1.0, hinge.z);
+    }).then(() => ({
+      setAngle: a => { wrapper.rotation.y = a; },
+      restore: () => {
+        wrapper.remove(mesh);
+        parent.add(mesh);
+        mesh.position.copy(saved.pos);
+        mesh.quaternion.copy(saved.quat);
+        parent.remove(wrapper);
+      }
+    }));
+  }
+  // 进出门衔接：门扇转开 → 推镜 → 淡出 → 切场景 → 淡入。
+  // 服务端拒绝（比如没戴墨镜被孩子拦住）时把门悄悄关回去。
+  async enterDoor(obj) {
+    if (this.transition || !this.nav) return;
+    const from = this.state?.progress?.scene;
+    const mesh = this.findMesh(DOOR_MESHES[from]?.[obj.id]);
+    this.transition = true;
+    try {
+      const handle = mesh ? await this.swingDoor(mesh, 1.9, 640) : null;
+      // 模型里没有独立门扇时，用"穿门视角"：镜头顺着进门方向滑过门框。
+      if (!handle) {
+        const doorObj = this.state.world.objects.find(o => o.id === obj.id);
+        if (doorObj) await this.walkThrough(doorObj, 560);
+      }
+      await this.fadeTo(1, 300);
+      await this.action("interact", {target: obj.id});
+      if (this.state?.progress?.scene !== from) {
+        await this.waitSceneReady(5000);
+        await this.sleep(60);
+        await this.fadeTo(0, 460);
+      } else {
+        await this.fadeTo(0, 260);
+        if (handle) { await this.playTween(240, t => handle.setAngle(1.9 * (1 - t))); handle.restore(); }
+      }
+    } finally { this.transition = false; }
+  }
+  // 第一人称穿过门框的推镜：给没有独立门扇网格的建筑用。
+  walkThrough(obj, ms) {
+    const from = new THREE.Vector3(this.position[0], this.foot + 1.5, -this.position[1]);
+    const doorP = new THREE.Vector3(obj.x, this.foot + 1.45, -obj.y);
+    const dir = doorP.clone().sub(from); dir.y = 0;
+    if (dir.lengthSq() < .01) dir.set(0, 0, -1);
+    dir.setLength(1);
+    const end = doorP.clone().addScaledVector(dir, .85);
+    return this.playTween(ms, t => {
+      this.camera.position.copy(from.clone().lerp(end, t));
+      this.camera.lookAt(end.x + dir.x * 2, this.foot + 1.35, end.z + dir.z * 2);
+    });
+  }
+  async waitSceneReady(timeout = 5000) {
+    const t0 = performance.now();
+    while (performance.now() - t0 < timeout) {
+      if (document.body.dataset.loading === "false" && this.nav) return;
+      await this.sleep(60);
+    }
+  }
+  // 时段流转：屏幕轻轻暗下去再亮起来，光线已在中途重新布置。
+  async phaseShift() {
+    if (this.transition || this.cinema) return;
+    this.transition = true;
+    try {
+      await this.fadeTo(.5, 480);
+      await this.sleep(240);
+      await this.fadeTo(0, 680);
+    } finally { this.transition = false; }
+  }
+  // 开场降落：从信纸上空的高度缓缓落进操控视角。
+  descend() {
+    if (this.transition || !this.nav) return;
+    const pivotY = this.foot + 1.55;
+    const pivot = new THREE.Vector3(this.position[0], pivotY, -this.position[1]);
+    const start = new THREE.Vector3(pivot.x + 6.5, pivot.y + 22, pivot.z + 11);
+    const end = pivot.clone().add(new THREE.Vector3(Math.sin(this.yaw) * -3.4, 1.35, Math.cos(this.yaw) * -3.4));
+    this.camera.position.copy(start);
+    this.transition = true;
+    const t0 = performance.now();
+    const tick = () => {
+      const t = Math.min(1, (performance.now() - t0) / 2400);
+      const e = t * t * (3 - 2 * t);
+      this.camera.position.copy(start.clone().lerp(end, e));
+      this.camera.lookAt(pivot.x, pivot.y - .15, pivot.z);
+      if (t < 1) requestAnimationFrame(tick);
+      else this.transition = false;
+    };
+    requestAnimationFrame(tick);
   }
 
   guide(key) {
