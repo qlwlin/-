@@ -578,7 +578,12 @@ class App {
     if (p.cutscene_at && !p.ending) this.cinema = {start:p.cutscene_at};
     else if (p.ending) { this.cinema = null; $("cinema").hidden = true; }
     $("save-status").textContent = this.state.updated_at ? "" : "";
-    if (!p.alias && !this.aliasShown) { this.aliasShown = true; $("alias-dialog").showModal(); }
+    if (!p.alias && !this.aliasShown) {
+      this.aliasShown = true;
+      // 新故事先读萝丝代写的那封信，收起信纸再取白天的化名。
+      if (!this.letterShown) { this.letterShown = true; $("letter").hidden = false; }
+      else $("alias-dialog").showModal();
+    }
     $("restart").hidden = !p.ending;
   }
 
@@ -1480,6 +1485,10 @@ class App {
     $("vol-down").onclick = () => setVolume(this.prefs.volume - .1);
     $("vol-up").onclick = () => setVolume(this.prefs.volume + .1);
     $("bind-reset").onclick = () => { this.prefs.binds = {}; this.savePrefs(); this.renderSettings(); };
+    $("letter-close").onclick = () => {
+      $("letter").hidden = true;
+      if (this.state?.progress && !this.state.progress.alias) $("alias-dialog").showModal();
+    };
     $("alias-form").onsubmit = async event => {
       event.preventDefault();
       $("alias-error").textContent = "";

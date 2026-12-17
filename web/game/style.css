@@ -60,6 +60,13 @@ h1,h2,h3{font-weight:600;margin:.4em 0}
 .hud-menu button{font-size:11px;padding:6px 10px;background:#252f2ac0;color:#d7cdb1;border-color:#7f8068}
 .hint{position:absolute;bottom:72px;left:50%;transform:translateX(-50%);color:#cfc7ac;background:#1c2824a0;font-size:11px;padding:4px 14px;border-radius:12px;white-space:nowrap;pointer-events:none}
 .objective{position:absolute;top:84px;left:50%;transform:translateX(-50%);max-width:min(560px,86vw);color:#f2ecd8;background:#1c2824d9;border-left:3px solid var(--wine);padding:6px 16px;font-size:12px;letter-spacing:.5px;text-align:center;border-radius:2px;pointer-events:none}
+.letter{position:absolute;inset:0;background:#121917ee;display:grid;place-items:center;z-index:30}
+.letter .paper{width:min(480px,90vw);background:#efe4cc;color:#3b352c;padding:30px 32px;border:1px solid #c9b892;box-shadow:0 18px 60px #000a;font-family:"SimSun",serif;line-height:1.9}
+.letter .letter-kicker{font-size:10px;letter-spacing:3px;color:#8c4c42;margin-bottom:14px}
+.letter h2{font-size:18px;margin-bottom:8px}
+.letter p{font-size:14px;margin:10px 0}
+.letter .sign{text-align:right;color:#6b5f4c}
+.letter button{margin-top:18px;width:100%;padding:10px;background:#8c4c42;color:#f6efdc;border:0;font-size:14px;cursor:pointer}
 .interact{position:absolute;bottom:114px;left:50%;transform:translateX(-50%);background:#e0d5b9;color:#41403a;border:2px solid #8c4c42;font-size:14px;padding:8px 22px;box-shadow:4px 4px 0 #17211f88}
 .hold{position:absolute;bottom:100px;left:50%;transform:translateX(-50%);width:180px;height:8px;background:#1c2824cc;border:1px solid #b4a986}
 .hold span{display:block;height:100%;width:0;background:var(--wine)}
