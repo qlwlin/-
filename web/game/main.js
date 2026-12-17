@@ -611,11 +611,14 @@ class App {
       this.descend();
     }
     // 放卡之夜：贺卡放上床头柜后，来一段两镜剧情过场。
-    if (previous && !previous.progress.card_placed && p.card_placed && p.scene === "night_home") this.playStory(this.nightShots());
+    if (previous && !previous.progress.card_placed && p.card_placed && p.scene === "night_home") this.playStory(this.nightShots(), {night:true});
     if (!p.alias && !this.aliasShown) {
       this.aliasShown = true;
-      // 新故事先读萝丝代写的那封信，收起信纸再取白天的化名。
-      if (!this.letterShown) { this.letterShown = true; $("letter").hidden = false; }
+      // 新故事先进一段开场空镜（小镇 → 花店窗 → 社区中心），再读萝丝代写的那封信。
+      if (!this.letterShown) {
+        this.letterShown = true;
+        this.playStory(this.introShots()).then(() => { $("letter").hidden = false; });
+      }
       else $("alias-dialog").showModal();
     }
     $("restart").hidden = !p.ending;
@@ -854,9 +857,11 @@ class App {
     return rows;
   }
   prompt() {
+    const button = $("interact");
+    // 过场里不弹互动提示，免得压在黑边上。
+    if (this.transition || this.cinema) { button.hidden = true; this.holdCandidate = null; $("hold-progress").hidden = true; return; }
     const rows = this.candidates();
     const best = rows[0];
-    const button = $("interact");
     if (!best) { button.hidden = true; this.holdCandidate = null; $("hold-progress").hidden = true; return; }
     const obj = best.obj;
     let verb = "互动";
@@ -1207,7 +1212,8 @@ class App {
   updateCamera(dt) {
     if (!this.nav) return;
     // 开场信纸还摊开着：镜头停在小镇上空，等收信后一起降下去。
-    if (!$("letter").hidden) {
+    const letter = $("letter");
+    if (letter && !letter.hidden) {
       const pivotY = this.foot + 1.55;
       const pivot = new THREE.Vector3(this.position[0], pivotY, -this.position[1]);
       this.camera.position.set(pivot.x + 6.5, pivot.y + 22, pivot.z + 11);
@@ -1512,6 +1518,14 @@ class App {
   }
 
   // ---------- 剧情过场 ----------
+  // 开场空镜：小镇全景 → 花店二楼（诺拉家的窗）→ 社区中心空舞台。
+  introShots() {
+    return [
+      {dur: 3200, cam: [18, 16, 28], look: [-4, 1.5, 2], text: "story.intro-1", sfx: function() { this.playSfx("wind"); }},
+      {dur: 3000, cam: [-20, 5.2, 30], look: [-30.16, 4.2, 20.52], text: "story.intro-2"},
+      {dur: 3000, cam: [4, 6, 9], look: [-9.2, 3.8, -1.5], text: "story.intro-3", sfx: function() { this.playSfx("chime"); }},
+    ];
+  }
   // 放卡之夜机位：二楼地板高度从导航取；床在房间左侧深处（约 -0.9, 1.5）。
   nightShots() {
     const gy = this.nav?.elevation(1.2, 1.2) ?? 3.56;
@@ -1522,16 +1536,31 @@ class App {
     ];
   }
   // 黑边大字幕 + 镜头滑移；逐镜播完交还控制。过场里出现的小人都记在 stageCast，结束时释放。
-  async playStory(shots) {
+  async playStory(shots, opts = {}) {
     if (this.transition) return;
     this.transition = true;
     const prevExposure = this.renderer.toneMappingExposure;
-    this.renderer.toneMappingExposure = Math.max(prevExposure, 2.0);   // 夜戏提亮
-    // 过场补光：夜里的房间太暗，给镜头挂一盏跟随的暖光。
-    this.storyFill = new THREE.PointLight(0xffe2bb, 26, 9, 2);
-    this.scene.add(this.storyFill);
+    if (opts.night) {
+      this.renderer.toneMappingExposure = Math.max(prevExposure, 2.0);   // 夜戏提亮
+      // 过场补光：夜里的房间太暗，给镜头挂一盏跟随的暖光。
+      this.storyFill = new THREE.PointLight(0xffe2bb, 26, 9, 2);
+      this.scene.add(this.storyFill);
+    }
     const avatarVisible = this.avatar.visible;
     this.avatar.visible = false;   // 玩家刚站在床边，别让背影挡镜头
+    // 过场期间收起对话面板与操作提示，免得压在画面中间；播完按原样放回。
+    const dialogue = $("dialogue");
+    const dialogueHidden = dialogue.hidden;
+    dialogue.hidden = true;
+    const hint = $("hint");
+    const hintHidden = hint.hidden;
+    hint.hidden = true;
+    // 场景里的名牌、光圈也一起收起来，画面干净些。
+    const hiddenMarkers = [];
+    for (const marker of this.markers.values()) {
+      if (marker.group.visible) { marker.group.visible = false; hiddenMarkers.push(marker.group); }
+    }
+    document.body.classList.add("cinema-on");
     $("cinema").hidden = false;
     $("cinema-progress").hidden = true;
     try {
@@ -1555,6 +1584,10 @@ class App {
       this.renderer.toneMappingExposure = prevExposure;
       this.avatar.visible = avatarVisible;
       if (this.storyFill) { this.scene.remove(this.storyFill); this.storyFill = null; }
+      dialogue.hidden = dialogueHidden;
+      hint.hidden = hintHidden;
+      for (const group of hiddenMarkers) group.visible = true;
+      document.body.classList.remove("cinema-on");
       $("cinema-progress").hidden = false;
       $("cinema").hidden = true;
       this.transition = false;

@@ -127,9 +127,15 @@ h1,h2,h3{font-weight:600;margin:.4em 0}
 #chat-input{flex:1;font:inherit;padding:8px;border:1px solid var(--line);background:#f4ecd8}
 .save-status{position:absolute;bottom:14px;right:18px;color:#cfc7ac;font-size:11px;text-shadow:1px 1px 0 #16211d}
 .restart{position:absolute;bottom:14px;right:110px;background:var(--wine);color:#f2ead2;border-color:#6f3a32}
-.cinema{position:absolute;inset:0;background:#0c1210d9;display:grid;place-content:center;text-align:center;pointer-events:none}
-.cinema p{color:#f0e7cd;font-family:"SimSun",serif;font-size:19px;letter-spacing:3px;max-width:620px;line-height:2;text-shadow:2px 2px 0 #0a0f0d}
-#cinema-progress{position:absolute;bottom:40px;left:50%;transform:translateX(-50%);width:240px;height:4px;background:#f0e7cd33}
+/* 剧情过场：上下黑边 + 落在下黑边里的大字幕，画面本身保持可见。 */
+.cinema{position:absolute;inset:0;background:transparent;pointer-events:none}
+.cinema::before,.cinema::after{content:"";position:absolute;left:0;right:0;background:#06090c}
+.cinema::before{top:0;height:9%}
+.cinema::after{bottom:0;height:16%}
+.cinema p{position:absolute;left:50%;bottom:2.4%;transform:translateX(-50%);width:min(92%,900px);color:#f6efdb;font-family:"SimSun",serif;font-size:20px;letter-spacing:3px;text-align:center;line-height:1.7;z-index:1}
+#cinema-progress{position:absolute;bottom:1%;left:50%;transform:translateX(-50%);width:200px;height:3px;background:#f0e7cd33;z-index:1}
+/* 过场期间淡出 HUD，只留画面与字幕。 */
+body.cinema-on .hud-top,body.cinema-on .hotbar,body.cinema-on .objective,body.cinema-on .subtitle,body.cinema-on #hint{opacity:0;pointer-events:none;transition:opacity .25s}
 #cinema-progress::after{content:"";display:block;height:100%;background:#d4a16c;width:var(--shot,0)}
 .night-vignette{position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 180px 60px #06090cd0}
 /* 弹窗 */
