@@ -22,6 +22,7 @@ const DOOR_MESHES = {
 // 衔接动画的音效与字幕：按到达场景 / 新时段取文案。
 const ARRIVE_SUBTITLES = {town:"subtitle.back-town", flower:"subtitle.arrive-flower", bakery:"subtitle.arrive-bakery", workshop:"subtitle.arrive-workshop", library:"subtitle.arrive-library", community:"subtitle.arrive-community"};
 const PHASE_SUBTITLES = {afternoon:"subtitle.phase-afternoon", dusk:"subtitle.phase-dusk", night:"subtitle.phase-night", christmas:"subtitle.phase-christmas"};
+// 放卡之夜的两镜机位在 nightShots() 里按二楼地板高度动态生成（见 playStory 附近）。
 const DEFAULT_BINDS = {up:"KeyW",down:"KeyS",left:"KeyA",right:"KeyD",jump:"Space",sprint:"ShiftLeft",pickup:"KeyE",talk:"KeyF",tasks:"KeyV",map:"KeyM",settings:"KeyC",hide:"KeyH",slot1:"F1",slot2:"F2",slot3:"F3",slot4:"F4",slot5:"F5",slot6:"F6"};
 const BIND_ORDER = Object.keys(DEFAULT_BINDS);
 const BIND_CODE = /^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-2])|Shift(Left|Right)|Space)$/;
@@ -163,6 +164,7 @@ class App {
     this.currentMap = null; this.currentLevel = 0;
     // 衔接小动画：transition 为真时移动与常规运镜都暂停，交给动画器。
     this.transition = false; this.descended = false; this.curtains = null;
+    this.stageCast = null; this.stageLights = null; this.stageNora = null; this.lastLook = null;
     this.setupGameUI();
     this.applyI18n();
     // 浏览器的自动播放限制：页面要有一次点击或按键才允许出声。这里等第一次操作后补上音乐。
@@ -467,6 +469,7 @@ class App {
 
   async switchScene(sceneId, position) {
     const info = this.state.world.scenes[sceneId];
+    this.releaseStageCast();
     if (this.currentMap === info.map) {
       this.currentLevel = info.level;
       this.setNav(info, position);
@@ -599,14 +602,16 @@ class App {
     this.updateMusic();
     if (previous && p.detected > previous.progress.detected) $("warning-dialog").showModal();
     $("warning-ok").onclick = () => $("warning-dialog").close();
-    if (p.cutscene_at && !p.ending) this.cinema = {start:p.cutscene_at};
-    else if (p.ending) { this.cinema = null; $("cinema").hidden = true; }
+    if (p.cutscene_at && !p.ending) { this.cinema = {start:p.cutscene_at}; this.spawnAudience(); }
+    else if (p.ending) { this.cinema = null; $("cinema").hidden = true; this.releaseStageCast(); }
     $("save-status").textContent = this.state.updated_at ? "" : "";
     // 新故事收完信、取完化名后，从上空降落进小镇。
     if (previous && !previous.progress.alias && p.alias && !this.descended && p.scene === "town" && this.currentMap === "town") {
       this.descended = true;
       this.descend();
     }
+    // 放卡之夜：贺卡放上床头柜后，来一段两镜剧情过场。
+    if (previous && !previous.progress.card_placed && p.card_placed && p.scene === "night_home") this.playStory(this.nightShots());
     if (!p.alias && !this.aliasShown) {
       this.aliasShown = true;
       // 新故事先读萝丝代写的那封信，收起信纸再取白天的化名。
@@ -1259,13 +1264,31 @@ class App {
     $("cinema").hidden = false;
     $("cinema-text").textContent = this.tr(CINEMA_LINES[shot]) || CINEMA_LINES[shot];
     $("cinema-progress").style.setProperty("--shot", (shot + 1) * 33 + "%");
-    if (shot !== this.cineShot) { this.cineShot = shot; this.speakBlip(shot === 0 ? 470 : 260); if (shot === 0) this.playSfx("curtain"); }
-    // 第一镜开头：舞台幕布向两侧缓缓拉开。
+    if (shot !== this.cineShot) { this.cineShot = shot; this.speakBlip(shot === 0 ? 470 : 260); if (shot === 0) this.playSfx("curtain"); if (shot === 2) this.playSfx("applause"); }
+    // 第一镜开头：舞台幕布向两侧缓缓拉开，灯光同步亮起来。
     if (shot === 0 && !this.curtains) this.curtains = this.findCurtains();
     if (shot === 0 && this.curtains?.length) {
       const e = Math.min(1, t / 3.4);
       const ease = e * e * (3 - 2 * e);
       this.curtains.forEach((c, i) => { c.position.x = c.userData.baseX + (i % 2 ? 1 : -1) * ease * 1.3; });
+    }
+    if (shot === 0 && t < 3.5) {
+      const e = Math.min(1, t / 3.5), s = e * e * (3 - 2 * e);
+      this.stageLights?.forEach(l => { if (l.userData.baseI != null) l.intensity = l.userData.baseI * (1 + .9 * s); });
+    }
+    // 从第一镜结尾起，观众席轻轻欢跳。
+    if (this.stageCast && t > 8) {
+      for (const entry of this.stageCast) {
+        if (entry === this.stageNora) continue;
+        const b = Math.abs(Math.sin(entry.phase + (t - 8) * 4.6));
+        if (entry.jumpBase == null) entry.jumpBase = entry.group.position.y;
+        entry.group.position.y = entry.jumpBase + b * .17;
+      }
+    }
+    // 第三镜：诺拉从幕布后探身鞠躬。
+    if (shot === 2 && this.stageNora) {
+      const bt = clamp((t - 29.5) / 2.2, 0, 1);
+      this.stageNora.group.rotation.x = Math.sin(bt * Math.PI) * .5;
     }
     const positions = [
       [0, 4.2, -8.5, 0, 1.4, 2.6],
@@ -1299,27 +1322,30 @@ class App {
         osc.connect(g).connect(ctx.destination);
         osc.start(now + at); osc.stop(now + at + dur + .02);
       };
-      const noise = (dur, gain, freq, sweepTo) => {
-        const len = Math.ceil(ctx.sampleRate * (dur + .05));
+      const noise = (dur, gain, freq, sweepTo, at = 0) => {
+        const len = Math.ceil(ctx.sampleRate * (dur + at + .05));
         const buf = ctx.createBuffer(1, len, ctx.sampleRate);
         const data = buf.getChannelData(0);
         for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
         const src = ctx.createBufferSource(); src.buffer = buf;
         const bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.Q.value = 1.1;
-        bp.frequency.setValueAtTime(freq, now);
-        if (sweepTo) bp.frequency.exponentialRampToValueAtTime(sweepTo, now + dur);
+        bp.frequency.setValueAtTime(freq, now + at);
+        if (sweepTo) bp.frequency.exponentialRampToValueAtTime(sweepTo, now + at + dur);
         const g = ctx.createGain();
-        g.gain.setValueAtTime(0.0001, now);
-        g.gain.linearRampToValueAtTime(gain * vol, now + dur * .3);
-        g.gain.exponentialRampToValueAtTime(.0001, now + dur);
+        g.gain.setValueAtTime(0.0001, now + at);
+        g.gain.linearRampToValueAtTime(gain * vol, now + at + dur * .3);
+        g.gain.exponentialRampToValueAtTime(.0001, now + at + dur);
         src.connect(bp).connect(g).connect(ctx.destination);
-        src.start(now); src.stop(now + dur + .05);
+        src.start(now + at); src.stop(now + at + dur + .05);
       };
       if (kind === "door") { tone("sawtooth", 150, 0, .5, .045, 70); tone("sine", 80, .42, .18, .1, 55); }
       else if (kind === "whoosh") noise(.45, .06, 900, 2600);
       else if (kind === "chime") { tone("sine", 660, 0, 1.1, .06); tone("sine", 990, .18, 1.0, .045); tone("sine", 440, .02, 1.2, .035); }
       else if (kind === "wind") noise(2.3, .08, 420, 950);
       else if (kind === "curtain") noise(1.6, .05, 500, 1500);
+      else if (kind === "musicbox") [1319, 1568, 1976, 2637].forEach((f, i) => tone("sine", f, .1 + i * .24, 1.4, .045));
+      else if (kind === "paper") noise(.16, .04, 1800, 900);
+      else if (kind === "applause") for (let i = 0; i < 18; i++) noise(.05, .035, 1400 + Math.random() * 900, 0, i * .09 + Math.random() * .04);
     } catch {}
   }
   // 衔接字幕：淡入停留后自动收起。
@@ -1483,6 +1509,105 @@ class App {
       else this.transition = false;
     };
     requestAnimationFrame(tick);
+  }
+
+  // ---------- 剧情过场 ----------
+  // 放卡之夜机位：二楼地板高度从导航取；床在房间左侧深处（约 -0.9, 1.5）。
+  nightShots() {
+    const gy = this.nav?.elevation(1.2, 1.2) ?? 3.56;
+    return [
+      {dur: 3000, cam: [1.05, gy + 1.0, .2], look: [-.55, gy + .5, -1.35], text: "story.card-1", sfx: function() { this.playSfx("paper"); }},
+      {dur: 3600, cam: [.85, gy + 1.35, .65], look: [-.85, gy + .55, -1.5], text: "story.card-2", sfx: function() { this.playSfx("musicbox"); this.spawnSleeper(); },
+       animate: function(t) { const n = this.stageCast?.[0]; if (n) n.group.scale.y = 1 + Math.sin(t * 21) * .02; }},
+    ];
+  }
+  // 黑边大字幕 + 镜头滑移；逐镜播完交还控制。过场里出现的小人都记在 stageCast，结束时释放。
+  async playStory(shots) {
+    if (this.transition) return;
+    this.transition = true;
+    const prevExposure = this.renderer.toneMappingExposure;
+    this.renderer.toneMappingExposure = Math.max(prevExposure, 2.0);   // 夜戏提亮
+    // 过场补光：夜里的房间太暗，给镜头挂一盏跟随的暖光。
+    this.storyFill = new THREE.PointLight(0xffe2bb, 26, 9, 2);
+    this.scene.add(this.storyFill);
+    const avatarVisible = this.avatar.visible;
+    this.avatar.visible = false;   // 玩家刚站在床边，别让背影挡镜头
+    $("cinema").hidden = false;
+    $("cinema-progress").hidden = true;
+    try {
+      for (const shot of shots) {
+        $("cinema-text").textContent = this.t(shot.text);
+        if (shot.sfx) shot.sfx.call(this);
+        const target = new THREE.Vector3(...shot.cam);
+        const lookTo = new THREE.Vector3(...shot.look);
+        const from = this.camera.position.clone();
+        const lookFrom = this.lastLook?.clone() ?? lookTo.clone();
+        await this.playTween(shot.dur, t => {
+          const k = Math.min(1, t * 1.7);
+          this.camera.position.copy(from.clone().lerp(target, k));
+          this.lastLook = lookFrom.clone().lerp(lookTo, k);
+          this.camera.lookAt(this.lastLook);
+          if (this.storyFill) this.storyFill.position.copy(this.camera.position).add(new THREE.Vector3(0, .3, 0));
+          shot.animate?.call(this, t);
+        });
+      }
+    } finally {
+      this.renderer.toneMappingExposure = prevExposure;
+      this.avatar.visible = avatarVisible;
+      if (this.storyFill) { this.scene.remove(this.storyFill); this.storyFill = null; }
+      $("cinema-progress").hidden = false;
+      $("cinema").hidden = true;
+      this.transition = false;
+      this.releaseStageCast();
+      this.lastLook = null;
+    }
+  }
+  // 熟睡的诺拉：侧躺在床面，胸口轻轻起伏。
+  spawnSleeper() {
+    if (this.stageCast) return;
+    this.stageCast = [];
+    const nora = this.makeActor("nora", "");
+    const gy = this.nav?.elevation(1.2, 1.2) ?? 3.56;
+    nora.group.position.set(-.85, gy + .52, -1.5);
+    nora.group.rotation.set(0, 0, 1.5);   // 身体沿床面放平
+    this.scene.add(nora.group);
+    this.stageCast.push(nora);
+  }
+  // 木偶戏观众：两排大人 + 一排孩子 + 台上的诺拉。
+  spawnAudience() {
+    if (this.stageCast) return;
+    this.stageCast = [];
+    this.stageLights = [];
+    this.lighting.traverse(node => { if (node.isLight) { node.userData.baseI = node.intensity; this.stageLights.push(node); } });
+    const rows = [["rose", "萝丝", -2.2, -1.55], ["finn", "芬恩", -1.15, -2.4], ["hank", "汉克", -.05, -1.5], ["ada", "艾达", 1.0, -2.4], ["gwen", "格温", 2.05, -1.55]];
+    for (const [sig, name, x, y] of rows) {
+      const entry = this.makeActor(sig, name);
+      const gy = this.nav.elevation(x, y);
+      entry.group.position.set(x, gy ?? 0, -y);
+      entry.group.rotation.y = Math.PI;
+      this.scene.add(entry.group);
+      this.stageCast.push(entry);
+    }
+    const kids = this.makeActor("kids", "");
+    const kgy = this.nav.elevation(.3, -.85);
+    kids.group.position.set(.3, kgy ?? 0, .85);
+    kids.group.rotation.y = Math.PI;
+    this.scene.add(kids.group);
+    this.stageCast.push(kids);
+    const nora = this.makeActor("nora", "");
+    // 台口前沿（幕布外侧），从幕布边探出身来；台面比大厅地面高约半米。
+    const ny = (this.nav.elevation(.15, 1.75) ?? 0) + .55;
+    nora.group.position.set(.15, ny, -1.75);
+    this.scene.add(nora.group);
+    this.stageCast.push(nora);
+    this.stageNora = nora;
+  }
+  releaseStageCast() {
+    this.stageLights?.forEach(l => { if (l.userData.baseI != null) l.intensity = l.userData.baseI; });
+    this.stageLights = null;
+    this.stageNora = null;
+    this.stageCast?.forEach(entry => this.releaseActor(entry));
+    this.stageCast = null;
   }
 
   guide(key) {
