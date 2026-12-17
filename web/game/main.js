@@ -617,7 +617,13 @@ class App {
       // 新故事先进一段开场空镜（小镇 → 花店窗 → 社区中心），再读萝丝代写的那封信。
       if (!this.letterShown) {
         this.letterShown = true;
-        this.playStory(this.introShots()).then(() => { $("letter").hidden = false; });
+        // 空镜播完先压黑，再让信浮出来，避免黑边一收信纸就“跳”到眼前。
+        this.playStory(this.introShots()).then(async () => {
+          await this.fadeTo(1, 900);
+          $("letter").hidden = false;
+          await this.sleep(260);
+          await this.fadeTo(0, 1100);
+        });
       }
       else $("alias-dialog").showModal();
     }
@@ -1529,15 +1535,15 @@ class App {
   }
 
   // ---------- 剧情过场 ----------
-  // 开场空镜：小镇全景 → 广场 → 花店二楼（诺拉家的窗）→ 面包房 → 社区中心空舞台。
-  // 五镜各三四秒，镜头一路缓缓掠过去；跨城的几段会自己抬高绕开屋顶（见 playStory 的 arc）。
+  // 开场空镜：小镇全景 → 横向掠过广场 → 花店二楼（诺拉家的窗）→ 面包房 → 社区中心空舞台。
+  // 六秒钟一镜、中间夹一段横移，跨屋顶的几段自己抬高绕开（见 playStory 的 arc）。
   introShots() {
     return [
-      {dur: 4200, cam: [20, 17, 30], look: [-4, 1.5, 2], text: "story.intro-1", sfx: function() { this.playSfx("bell"); this.playSfx("wind"); }},
-      {dur: 3600, cam: [10, 12, 18], look: [-2, 3, 2], text: "story.intro-2"},
-      {dur: 4200, cam: [-20, 5.2, 30], look: [-30.16, 4.2, 20.52], text: "story.intro-3"},
-      {dur: 3800, cam: [26, 5.2, 24], look: [20.7, 3.6, 15.7], text: "story.intro-4", sfx: function() { this.playSfx("bell"); }},
-      {dur: 4600, cam: [4, 6, 9], look: [-9.2, 3.8, -1.5], text: "story.intro-5", sfx: function() { this.playSfx("chime"); }},
+      {dur: 4600, cam: [20, 17, 30], look: [-4, 1.5, 2], text: "story.intro-1", sfx: function() { this.playSfx("bell"); this.playSfx("wind"); }},
+      {dur: 4400, cam: [-4, 15.5, 27], look: [-6, 3.5, 4], text: "story.intro-2"},
+      {dur: 4400, cam: [-20, 5.2, 30], look: [-30.16, 4.2, 20.52], text: "story.intro-3"},
+      {dur: 4200, cam: [26, 5.2, 24], look: [20.7, 3.6, 15.7], text: "story.intro-4", sfx: function() { this.playSfx("bell"); }},
+      {dur: 5000, cam: [4, 6, 9], look: [-9.2, 3.8, -1.5], text: "story.intro-5", sfx: function() { this.playSfx("chime"); }},
     ];
   }
   // 放卡之夜机位：二楼地板高度从导航取；床在房间左侧深处（约 -0.9, 1.5）。
@@ -1584,9 +1590,10 @@ class App {
         const lookTo = new THREE.Vector3(...shot.look);
         const from = this.camera.position.clone();
         const lookFrom = this.lastLook?.clone() ?? lookTo.clone();
-        // 跨得远的一镜抬高走弧线，绕开屋顶，也更像摇臂。
+        // 起点或落点贴地、又跨得远的一镜，抬高走弧线绕开屋顶；两端都在高空（横移）就走直线。
         const span = Math.hypot(target.x - from.x, target.z - from.z);
-        const arc = span > 16 ? new THREE.Vector3((from.x + target.x) / 2, Math.max(from.y, target.y, 11) + 5, (from.z + target.z) / 2) : null;
+        const lowEnd = Math.min(from.y, target.y) < 12;
+        const arc = lowEnd && span > 10 ? new THREE.Vector3((from.x + target.x) / 2, Math.max(from.y, target.y, 11) + 5, (from.z + target.z) / 2) : null;
         // 字幕等镜头快到位再上，免得台词还说着上一处、画面已经飘走。
         let textShown = false;
         await this.playTween(shot.dur, t => {
