@@ -554,7 +554,7 @@ def chat(p, text, ai=None):
         reply = fallback("故事" if first else text)
     if first:
         p["met_nora"] = True
-        clue = "诺拉在写圣诞老人的木偶戏，社区中心的舞台还空着。"
+        clue = "诺拉：我在写一个木偶戏，圣诞老人给每个小孩送礼物。可社区中心的舞台还空着。"
         if clue not in p["clues"]:
             p["clues"].append(clue)
         # 她不知道你是圣诞老人，只把你当成新搬来的邻居。
