@@ -19,6 +19,9 @@ const DOOR_MESHES = {
   library: {out:["Front_Door_Leaf"]},
   community: {out:["Hall_Door_Leaf"]},
 };
+// 衔接动画的音效与字幕：按到达场景 / 新时段取文案。
+const ARRIVE_SUBTITLES = {town:"subtitle.back-town", flower:"subtitle.arrive-flower", bakery:"subtitle.arrive-bakery", workshop:"subtitle.arrive-workshop", library:"subtitle.arrive-library", community:"subtitle.arrive-community"};
+const PHASE_SUBTITLES = {afternoon:"subtitle.phase-afternoon", dusk:"subtitle.phase-dusk", night:"subtitle.phase-night", christmas:"subtitle.phase-christmas"};
 const DEFAULT_BINDS = {up:"KeyW",down:"KeyS",left:"KeyA",right:"KeyD",jump:"Space",sprint:"ShiftLeft",pickup:"KeyE",talk:"KeyF",tasks:"KeyV",map:"KeyM",settings:"KeyC",hide:"KeyH",slot1:"F1",slot2:"F2",slot3:"F3",slot4:"F4",slot5:"F5",slot6:"F6"};
 const BIND_ORDER = Object.keys(DEFAULT_BINDS);
 const BIND_CODE = /^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-2])|Shift(Left|Right)|Space)$/;
@@ -587,7 +590,7 @@ class App {
     if (initial || previous?.progress?.phase !== p.phase) {
       this.lightScene(info);
       // 同一场景里时段变了（上午→黄昏等）：来一次"时间流过"的暗场呼吸。
-      if (!initial && previous && previous.progress.scene === p.scene) this.phaseShift();
+      if (!initial && previous && previous.progress.scene === p.scene) this.phaseShift(p.phase);
     }
     this.syncMarkers(state.world.objects);
     this.syncFigures(state);
@@ -1256,7 +1259,7 @@ class App {
     $("cinema").hidden = false;
     $("cinema-text").textContent = this.tr(CINEMA_LINES[shot]) || CINEMA_LINES[shot];
     $("cinema-progress").style.setProperty("--shot", (shot + 1) * 33 + "%");
-    if (shot !== this.cineShot) { this.cineShot = shot; this.speakBlip(shot === 0 ? 470 : 260); }
+    if (shot !== this.cineShot) { this.cineShot = shot; this.speakBlip(shot === 0 ? 470 : 260); if (shot === 0) this.playSfx("curtain"); }
     // 第一镜开头：舞台幕布向两侧缓缓拉开。
     if (shot === 0 && !this.curtains) this.curtains = this.findCurtains();
     if (shot === 0 && this.curtains?.length) {
@@ -1278,6 +1281,56 @@ class App {
 
   // ---------- 衔接小动画 ----------
   sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+  // 合成音效：门轴吱呀 / 淡出风声 / 时段钟声 / 降落风 / 幕布摩擦。跟随音量开关。
+  playSfx(kind) {
+    if (!this.musicOn) return;
+    try {
+      this.audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
+      this.audioCtx.resume?.();
+      const ctx = this.audioCtx, now = ctx.currentTime, vol = this.prefs.volume;
+      const tone = (type, freq, at, dur, gain, sweep) => {
+        const osc = ctx.createOscillator(), g = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now + at);
+        if (sweep) osc.frequency.exponentialRampToValueAtTime(sweep, now + at + dur);
+        g.gain.setValueAtTime(0.0001, now + at);
+        g.gain.linearRampToValueAtTime(gain * vol, now + at + Math.min(.05, dur / 3));
+        g.gain.exponentialRampToValueAtTime(.0001, now + at + dur);
+        osc.connect(g).connect(ctx.destination);
+        osc.start(now + at); osc.stop(now + at + dur + .02);
+      };
+      const noise = (dur, gain, freq, sweepTo) => {
+        const len = Math.ceil(ctx.sampleRate * (dur + .05));
+        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+        const src = ctx.createBufferSource(); src.buffer = buf;
+        const bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.Q.value = 1.1;
+        bp.frequency.setValueAtTime(freq, now);
+        if (sweepTo) bp.frequency.exponentialRampToValueAtTime(sweepTo, now + dur);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(gain * vol, now + dur * .3);
+        g.gain.exponentialRampToValueAtTime(.0001, now + dur);
+        src.connect(bp).connect(g).connect(ctx.destination);
+        src.start(now); src.stop(now + dur + .05);
+      };
+      if (kind === "door") { tone("sawtooth", 150, 0, .5, .045, 70); tone("sine", 80, .42, .18, .1, 55); }
+      else if (kind === "whoosh") noise(.45, .06, 900, 2600);
+      else if (kind === "chime") { tone("sine", 660, 0, 1.1, .06); tone("sine", 990, .18, 1.0, .045); tone("sine", 440, .02, 1.2, .035); }
+      else if (kind === "wind") noise(2.3, .08, 420, 950);
+      else if (kind === "curtain") noise(1.6, .05, 500, 1500);
+    } catch {}
+  }
+  // 衔接字幕：淡入停留后自动收起。
+  showSubtitle(text, ms = 2200) {
+    const el = $("subtitle");
+    if (!el) return;
+    el.textContent = this.tr(text) || text;
+    el.classList.add("show");
+    clearTimeout(this.subT);
+    this.subT = setTimeout(() => el.classList.remove("show"), ms);
+  }
   fadeTo(opacity, ms) {
     const el = $("fade");
     el.style.transitionDuration = ms + "ms";
@@ -1354,18 +1407,22 @@ class App {
     const mesh = this.findMesh(DOOR_MESHES[from]?.[obj.id]);
     this.transition = true;
     try {
+      this.playSfx("door");
       const handle = mesh ? await this.swingDoor(mesh, 1.9, 640) : null;
       // 模型里没有独立门扇时，用"穿门视角"：镜头顺着进门方向滑过门框。
       if (!handle) {
         const doorObj = this.state.world.objects.find(o => o.id === obj.id);
         if (doorObj) await this.walkThrough(doorObj, 560);
       }
+      this.playSfx("whoosh");
       await this.fadeTo(1, 300);
       await this.action("interact", {target: obj.id});
       if (this.state?.progress?.scene !== from) {
         await this.waitSceneReady(5000);
         await this.sleep(60);
         await this.fadeTo(0, 460);
+        const key = ARRIVE_SUBTITLES[this.state.progress.scene];
+        if (key) this.showSubtitle(this.t(key));
       } else {
         await this.fadeTo(0, 260);
         if (handle) { await this.playTween(240, t => handle.setAngle(1.9 * (1 - t))); handle.restore(); }
@@ -1393,9 +1450,12 @@ class App {
     }
   }
   // 时段流转：屏幕轻轻暗下去再亮起来，光线已在中途重新布置。
-  async phaseShift() {
+  async phaseShift(phase) {
     if (this.transition || this.cinema) return;
     this.transition = true;
+    this.playSfx("chime");
+    const key = PHASE_SUBTITLES[phase];
+    if (key) this.showSubtitle(this.t(key), 2000);
     try {
       await this.fadeTo(.5, 480);
       await this.sleep(240);
@@ -1405,6 +1465,8 @@ class App {
   // 开场降落：从信纸上空的高度缓缓落进操控视角。
   descend() {
     if (this.transition || !this.nav) return;
+    this.playSfx("wind");
+    this.showSubtitle(this.t("subtitle.descend"), 2600);
     const pivotY = this.foot + 1.55;
     const pivot = new THREE.Vector3(this.position[0], pivotY, -this.position[1]);
     const start = new THREE.Vector3(pivot.x + 6.5, pivot.y + 22, pivot.z + 11);
