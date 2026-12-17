@@ -935,9 +935,9 @@ class App {
     const t = this.thresholdAt(px, py);
     // 只有跳得比门槛高才能越过；在地面时它和墙一样过不去。
     if (t && this.jumpY < t.h - 0.06) return true;
-    // 路缘石同理：直接走过不去，跳到超过路缘高度才能上下。
+    // 路缘石同理：直接走过不去；只要跳离地面就能迈过去（高过 0.9 米的算墙，跳也过不去）。
     const c = this.curbAt(px, py);
-    if (c && (c[5] === 1 || this.jumpY < c[4] - 0.06)) return true;
+    if (c && (c[5] === 1 || this.jumpY < Math.min(c[4] - 0.06, 0.15))) return true;
     return this.walkable(px, py, this.foot) === null;
   }
   tryStep(dx, dy) {
@@ -1034,11 +1034,12 @@ class App {
       this.jumpY = Math.max(0, this.jumpY + this.jumpVel * dt);
       if (this.jumpY === 0) this.jumpVel = 0;
     }
-    // 落地时正好落在门槛或路缘石里：推到最近的边外，避免站在模型中间。
+    // 落地时正好落在门槛或高路缘石里：推到最近的边外，避免站在模型中间。
+    // 矮路缘石是可以踩着过的踏步，落地后不必把玩家弹回去，否则跳过去又被推回原处。
     if (!this.jumpY && !this.jumpVel) {
       const t = this.thresholdAt(...this.position);
       const c = this.curbAt(...this.position);
-      const box = t ? [t.x1, t.y1, t.x2, t.y2] : c;
+      const box = t ? [t.x1, t.y1, t.x2, t.y2] : (c && c[5] === 1 ? c : null);
       if (box) {
         const [px, py] = this.position;
         const gaps = [[px - box[0], box[0] - 0.03, py], [box[2] - px, box[2] + 0.03, py], [py - box[1], px, box[1] - 0.03], [box[3] - py, px, box[3] + 0.03]];
