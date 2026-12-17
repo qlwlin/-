@@ -193,7 +193,7 @@ def new_game(alias=""):
                 decorations={}, watered=[], books={}, talks={}, outfit=None, carousel_at=None,
                 horse=None, hiding=None, night_entered_at=None, guard_at=None, noise=None,
                 hold_at=None, hold_noise=None, detected=0, last_move=0,
-                message="在老橡树旁醒来了。给白天的自己取一个化名，再沿小路走向小镇。", speaker="旁白", emotion="平静")
+                message="十二月的第一封信寄到了最北边的工坊：花店的女主人替九岁的诺拉，求一场木偶戏。圣诞老人戴上旧墨镜，装作新邻居，走进了苹果镇。先给白天的自己取一个名字吧。", speaker="旁白", emotion="平静")
 
 
 def migrate(progress, alias):
@@ -382,22 +382,27 @@ def detect(p, now):
 
 def goal(p):
     if not p["alias"]:
-        return "先给白天的自己取一个化名"
+        return "先给白天的自己取一个名字"
     if "glasses" not in p["picked"] and p["scene"] == "town":
         if p["position"][1] < 24:
-            return "先走回公园，捡起路上的旧墨镜"
-        return "沿小路走向小镇，捡起路上的墨镜"
+            return "走回公园，捡起台阶上那副旧墨镜"
+        return "沿小路走进小镇，捡起台阶上的旧墨镜"
     if not p["glasses"] and not p["ending"]:
-        return "手动戴上墨镜，三个孩子才会散开"
+        return "戴上墨镜，孩子们才认不出你"
     if not p["met_nora"]:
-        return "找到诺拉，问问她在写什么"
+        return "去诺拉家看看 · 她的房间在二楼"
     if p["ending"]:
-        return "演出结束了，去听听居民的收尾话"
+        return "演出结束了，去听听居民们说什么"
     if p["phase"] == "night":
-        return "原路回烟囱，离开房子" if p["card_placed"] else "进花店后门，把邀请卡放到诺拉床头"
+        return "原路回烟囱，离开房子" if p["card_placed"] else "把贺卡轻轻放在诺拉床头"
     if p["phase"] == "dusk":
         return "回花店，写一张邀请卡"
-    return "她想演一个木偶戏 · 悄悄准备舞台和点心"
+    steps = [("puppets", "缝三只木偶"), ("backdrop", "挂上舞台背景"),
+             ("curtain", "缝一条布帘"), ("lights", "把旧灯串点亮"), ("cookies", "烤一点圣诞点心")]
+    left = [label for key, label in steps if not p["prepared"][key]]
+    if len(left) == len(steps):
+        return "去社区中心看看 · 那里好像很适合完成诺拉的愿望"
+    return "把舞台一点点搭起来 · 还差「" + left[0] + "」"
 
 
 def settle(p):
@@ -473,7 +478,7 @@ def advance(p):
         p["phase"] = "afternoon"
     if all(p["prepared"].values()) and p["phase"] in ("morning", "afternoon"):
         p["phase"] = "dusk"
-        say(p, "五件事都准备好了。天色转成黄昏，去花店写一张邀请卡。")
+        say(p, "五件事都准备好了。诺拉小声问：「这些都是你做的？……那，能演给我看吗？」天色转成黄昏，去花店写一张邀请卡。")
 
 
 def fallback(text):
@@ -546,6 +551,8 @@ def chat(p, text, ai=None):
         clue = "诺拉在写圣诞老人的木偶戏，社区中心的舞台还空着。"
         if clue not in p["clues"]:
             p["clues"].append(clue)
+        # 她不知道你是圣诞老人，只把你当成新搬来的邻居。
+        reply = "你就是新搬来的那个邻居吧？我叫诺拉。" + reply
     p["chat"] = (p["chat"] + [{"role": "user", "content": text}, {"role": "assistant", "content": reply}])[-40:]
     p["chat_turns"] = p.get("chat_turns", 0) + 1
     if p["chat_turns"] % 5 == 0:

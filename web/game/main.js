@@ -21,8 +21,8 @@ const GUARDS = {
   night_home: {name:"芬恩", radius:3.6, sweep:[[3.0,2.8],[3.0,-2.2]], period:12, delay:2},
 };
 const CINEMA_LINES = [
-  "诺拉推开社区中心的门，看见搭好的舞台，高兴地跳了起来。",
-  "圣诞老人听见孩子说想要什么，背着袋子越过山和小屋，把礼物送到每个孩子手里。",
+  "第二天早上，诺拉在门口捡到一张贺卡。",
+  "她跑进社区中心，看见搭好的舞台，高兴地跳了起来。",
   "观众席上是父母、汉克、艾达、格温和三个孩子。诺拉从幕布后探出头，鞠了一躬。",
 ];
 
@@ -693,13 +693,26 @@ class App {
     $("current-goal").textContent = this.tr(this.state.world.goal) || this.state.world.goal;
     const list = $("task-list");
     list.replaceChildren();
-    const modules = [["puppets","三只木偶"],["backdrop","舞台背景"],["curtain","布帘"],["lights","灯串"],["cookies","圣诞点心"]];
+    const modules = [["puppets","缝三只木偶，一只给圣诞老人，两只给孩子"],["backdrop","挂上舞台的背景，让雪夜有地方落"],["curtain","缝一条布帘，等它拉开"],["lights","把旧灯串点亮"],["cookies","烤一点圣诞点心，放在台口"]];
     for (const [key, label] of modules) {
       const row = document.createElement("div");
-      row.textContent = this.tr("task." + key) || label;
+      const text = this.t("task." + key);
+      row.textContent = text === "task." + key ? label : text;
       row.className = p.prepared[key] ? "done" : "";
       list.append(row);
     }
+    // 五件都做好之后，清单最后才出现「送贺卡」这一条。
+    if (modules.every(([key]) => p.prepared[key]) || ["dusk","night"].includes(p.phase) || p.ending) {
+      const row = document.createElement("div");
+      const card = this.t("task.card");
+      row.textContent = card === "task.card" ? "把贺卡送到诺拉手里" : card;
+      row.className = (p.card_placed || p.ending) ? "done" : "";
+      list.append(row);
+    }
+    const objective = $("objective");
+    const goal = this.state.world.goal || "";
+    objective.textContent = goal ? "目标 · " + (this.tr(goal) || goal) : "";
+    objective.hidden = !goal;
     const clues = $("clue-list");
     clues.replaceChildren();
     for (const clue of p.clues || []) { const row = document.createElement("div"); row.textContent = this.tr(clue) || clue; clues.append(row); }
