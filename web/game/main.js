@@ -527,7 +527,8 @@ class App {
   }
   setNav(info, position) {
     this.resetComfortCamera();
-    this.nav = new Navigation(this.currentData.levels[info.level]);
+    const stairFloor = info.map === "flower" && info.level === 0;
+    this.nav = new Navigation(this.currentData.levels[info.level], stairFloor ? .42 : 1.8);
     this.position = position.slice();
     const spot = this.standNear(position);
     if (spot) this.position = spot;
@@ -866,7 +867,7 @@ class App {
     const rows = [];
     for (const obj of objects) {
       const d = Math.hypot(obj.x - this.position[0], obj.y - this.position[1]);
-      if (obj.id === "stairs" && this.currentMap === "flower" && (d > .85 || this.foot < 3.1)) continue;
+      if (obj.id === "stairs" && this.currentMap === "flower" && (d > .85 || this.foot < 2.8)) continue;
       if (d <= REACH) rows.push({obj, d});
     }
     rows.sort((a, b) => a.d - b.d);
@@ -894,8 +895,22 @@ class App {
   }
   async interact() {
     const best = this.candidates()[0];
-    if (!best || this.busy) return;
+    if (!best || this.busy || this.stairPending) return;
     const obj = best.obj;
+    if (obj.id === "stairs") {
+      this.stairPending = true;
+      const scene = this.state.progress.scene;
+      const pos = this.position.map(v => +v.toFixed(2));
+      try {
+        await this.moveTask;
+        if (this.state.progress.scene !== scene) return;
+        if (this.state.progress.position.some((v, i) => v !== pos[i]))
+          await this.postMove(pos, !!this.sprinting);
+        if (this.state.progress.scene === scene)
+          await this.action("interact", {target:obj.id});
+      } finally { this.stairPending = false; }
+      return;
+    }
     if (obj.kind === "door") { await this.action("interact", {target:obj.id}); return; }
     if (obj.id === "carousel") {
       this.choose(this.t("choice.horse"), ["栗色小马","白色小马","灰色小马"].map(l => ({label:this.tr(l) || l, value:l})),
@@ -1002,7 +1017,7 @@ class App {
   walkable(x, y, foot) {
     const height = this.nav.elevation(x, y);
     if (height === null) return null;
-    if (foot !== undefined && Math.abs(height - foot) > 1.8) return null;
+    if (foot !== undefined && Math.abs(height - foot) > this.nav.maxStep) return null;
     return height;
   }
   thresholdAt(x, y) {
@@ -1073,6 +1088,7 @@ class App {
     this.jumpVel = JUMP_SPEED;
   }
   updateMovement(dt) {
+    if (this.stairPending) return;
     // 走路不跟网络请求绑在一起。公网往返要几百毫秒，若用 busy 卡住，人就会一顿一顿，甚至完全迈不开步。
     if (!this.nav || (this.state?.progress?.cutscene_at && !this.state?.progress?.ending)) return;
     const locked = !!this.state?.world?.blocked;
@@ -1186,7 +1202,8 @@ class App {
     this.lastMoveSent = now;
     this.lastSentPos = pos;
     this.lastSentSprint = sprint;
-    this.postMove(pos, sprint);
+    if (this.moveFlight) this.moveQueued = {pos, sprint};
+    else this.moveTask = this.postMove(pos, sprint);
   }
   async postMove(pos, sprint) {
     if (!this.state) return;
@@ -1205,7 +1222,7 @@ class App {
     if (this.moveQueued) {
       const next = this.moveQueued;
       this.moveQueued = null;
-      this.postMove(next.pos, next.sprint);
+      return this.postMove(next.pos, next.sprint);
     }
   }
   acceptMove(state) {
@@ -1275,17 +1292,20 @@ class App {
       this.rideCamera(dt, Date.now() / 1000 - ride);
       return;
     }
-    const pivotY = this.foot + 1.55;
+    if (!this.prefs.comfort || this.eyeFloor == null)
+      this.eyeFloor = this.foot;
+    else this.eyeFloor += (this.foot - this.eyeFloor) * -Math.expm1(-dt * 11);
+    const pivotY = this.eyeFloor + 1.55;
     if (first) {
       const [x,y] = this.position;
-      if (!this.prefs.comfort || this.eyeFloor == null || Math.abs(this.foot - this.eyeFloor) > .7)
-        this.eyeFloor = this.foot;
-      else this.eyeFloor += (this.foot - this.eyeFloor) * -Math.expm1(-dt * 9);
       let eyeY = this.eyeFloor + this.jumpY + 1.38;
       if (this.currentMap === "flower" && this.currentLevel === 0) {
-        for (const [x0,y0,x1,y1,bottom] of this.currentData.loftSlabs || [])
-          if (this.foot < bottom && x0 <= x && x <= x1 && y0 <= y && y <= y1)
-            eyeY = Math.min(eyeY, bottom - .16);
+        // 板底已经低到跟前（人正爬楼梯口）时不再下压视线，否则等于把眼睛按回一楼。
+        for (const [x0,y0,x1,y1,bottom] of this.currentData.loftSlabs || []) {
+          const limit = bottom - .16;
+          if (limit <= this.foot + 1.2) continue;
+          if (x0 <= x && x <= x1 && y0 <= y && y <= y1) eyeY = Math.min(eyeY, limit);
+        }
       }
       this.camera.position.set(x, eyeY, -y);
       this.camera.rotation.set(-this.eyePitch, this.yaw, 0, "YXZ");
@@ -1301,11 +1321,15 @@ class App {
     const boom = next.sub(pivot);
     const length = boom.length();
     const steps = Math.max(1, Math.ceil(length / Math.min(.18, this.nav.step * .45)));
+    const slabs = this.currentMap === "flower" && this.currentLevel === 0 ? this.currentData.loftSlabs : null;
     let fraction = 1;
     for (let i = 1; i <= steps; i++) {
       const t = i / steps;
-      const floor = this.nav.elevation(pivot.x + boom.x*t, -pivot.z - boom.z*t);
-      if (floor === null || floor + .32 > pivot.y + boom.y*t) {
+      const x = pivot.x + boom.x*t, y = -pivot.z - boom.z*t, h = pivot.y + boom.y*t;
+      const floor = this.nav.elevation(x, y);
+      const hitsSlab = slabs?.some(([x0,y0,x1,y1,bottom]) =>
+        h >= bottom - .12 && h <= bottom + .35 && x >= x0 && x <= x1 && y >= y0 && y <= y1);
+      if (floor === null || floor + .32 > h || hitsSlab) {
         fraction = Math.max(0, (i - 1) / steps - .09 / (length || 1));
         break;
       }
@@ -1325,14 +1349,9 @@ class App {
       fraction = this.boomDistance / (length || 1);
     }
     this.camera.position.copy(pivot).addScaledVector(boom, fraction);
-    // 楼板在一楼也可见，镜头不得从下方穿到板面上。
-    if (this.currentMap === "flower" && this.currentLevel === 0) {
-      const camera = this.camera.position;
-      for (const [x0,y0,x1,y1,bottom] of this.currentData.loftSlabs || []) {
-        if (pivotY <= bottom && x0 <= camera.x && camera.x <= x1 && y0 <= -camera.z && -camera.z <= y1)
-          camera.y = Math.min(camera.y, bottom - .16);
-      }
-    }
+    // At a tight wall, hide the avatar instead of forcing the camera through geometry.
+    const clearance = length * fraction;
+    this.avatar.visible = clearance > (this.avatar.visible ? .34 : .52);
     const look = pivot.clone().addScaledVector(dir, -4).add(shoulder);
     this.camera.lookAt(look);
   }
@@ -1395,7 +1414,7 @@ class App {
     if (this.winter.group.parent) this.renderer.toneMappingExposure = this.winter.update(
       dt,this.camera,this.state.progress.phase,this.prefs.weather,this.renderScale,this.renderer.domElement.height);
     this.renderer.render(this.scene, this.camera);
-    if (this.state?.progress?.phase === "night" && (this.tickAt === undefined || time - this.tickAt > 1200)) {
+    if (!this.stairPending && !this.busy && this.state?.progress?.phase === "night" && (this.tickAt === undefined || time - this.tickAt > 1200)) {
       this.tickAt = time;
       this.action("tick", {});
     }
@@ -1445,7 +1464,7 @@ class App {
       if (event.repeat) return;
       if (event.code === b.view) this.toggleView();
       if (event.code === b.jump) this.startJump();
-      if (event.code === b.pickup) { this.interact(); this.beginHold(); }
+      if (event.code === b.pickup) this.interact();
       if (event.code === b.talk) { const best = this.candidates()[0]; if (best?.obj.id === "nora") { $("chat-box").hidden = !$("chat-box").hidden; $("chat-input").focus(); } }
       if (event.code === b.tasks) this.togglePanel("task-panel");
       if (event.code === b.map) this.togglePanel("map-panel");

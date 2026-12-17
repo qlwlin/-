@@ -79,6 +79,17 @@ class RuleFlow(unittest.TestCase):
             self.do("move", position=pos)
         self.assertEqual((self.p["scene"], self.p["foot"]), ("flower", 0))
 
+    def test_flower_landing_with_cloth(self):
+        self.p.update(alias="旅人", scene="flower", position=[1.2, 2.1], carrying="cloth")
+        with self.assertRaises(game.RuleError):
+            self.do("interact", target="stairs")
+        self.p["position"] = [2.4, 2.1]
+        self.do("interact", target="stairs")
+        self.assertEqual((self.p["scene"], self.p["carrying"]), ("home", "cloth"))
+        self.do("move", position=[.8, 2.1])
+        self.do("interact", target="stairs")
+        self.assertEqual((self.p["scene"], self.p["carrying"]), ("flower", "cloth"))
+
     def hit(self, key, **data):
         obj = next(o for o in game.objects(self.p) if o["id"] == key)
         scene = game.SCENES[self.p["scene"]]
