@@ -979,6 +979,8 @@ class App {
     const best = this.candidates()[0];
     if (!best || this.busy || this.transition || this.stairPending) return;
     const obj = best.obj;
+    // 诺拉的练习本：纯客户端立体书，不走服务端动作。
+    if (obj.id === "diary") { this.openNotebook(); return; }
     if (obj.id === "stairs") {
       this.stairPending = true;
       const scene = this.state.progress.scene;
@@ -1527,6 +1529,236 @@ class App {
   // ---------- 衔接小动画 ----------
   sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
   // 合成音效：门轴吱呀 / 淡出风声 / 时段钟声 / 降落风 / 幕布摩擦。跟随音量开关。
+  // ---------- 诺拉的立体练习本 ----------
+  // 走到练习本前按 E：渐黑切入独立书场景（接管渲染循环），自由翻页、纸片立牌、碎碎念，Esc 合上回游戏。
+  // 页面完成度来自任务进度：完成 = 蜡笔上色，未完成 = 铅笔线稿。
+  async openNotebook() {
+    if (this.transition || this.notebook) return;
+    this.transition = true;
+    try {
+      this.playSfx("paper");
+      this.route = []; this.goal = null;
+      document.exitPointerLock?.();
+      await this.fadeTo(1, 520);
+      document.body.classList.add("book-on");
+      this.buildNotebook();
+      $("book-root").hidden = false;
+      this.fadeTo(0, 800);
+      const nb = this.notebook;
+      nb.book.rotation.y = -.5; nb.book.position.y = -.22; nb.book.scale.setScalar(.88);
+      await this.playTween(720, e => {
+        const s = e * e * (3 - 2 * e);
+        nb.book.rotation.y = -.5 * (1 - s);
+        nb.book.position.y = -.22 * (1 - s);
+        nb.book.scale.setScalar(.88 + .12 * s);
+      });
+      this.showPopups(nb.spread);
+      this.notebookCaption();
+      this.playSfx("mumble");
+    } finally { this.transition = false; }
+  }
+  buildNotebook() {
+    const lang = this.prefs.lang;
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x16121d);
+    const camera = new THREE.PerspectiveCamera(46, this.camera.aspect, .1, 30);
+    camera.position.set(0, 1.5, 2.62);
+    camera.lookAt(0, -.08, 0);
+    scene.add(new THREE.AmbientLight(0xfff1d8, 1.15));
+    const lamp = new THREE.PointLight(0xffd9a0, 26, 0, 2); lamp.position.set(1.2, 2.5, 1.9); scene.add(lamp);
+    const cool = new THREE.PointLight(0x8fa2c8, 9, 0, 2); cool.position.set(-2.2, 1.4, -1.6); scene.add(cool);
+    // 桌面与红绒布垫
+    const desk = new THREE.Mesh(new THREE.CircleGeometry(7, 40).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({color:0x3b2d24, roughness:1}));
+    scene.add(desk);
+    const cloth = new THREE.Mesh(new THREE.PlaneGeometry(4.7, 3.3).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({color:0x5d2733, roughness:1}));
+    cloth.position.y = .006; scene.add(cloth);
+    // 缓慢飘落的纸雪
+    const snowPos = new Float32Array(70 * 3);
+    for (let i = 0; i < 70; i++) { snowPos[i*3] = (Math.random()*2-1)*4.5; snowPos[i*3+1] = Math.random()*3; snowPos[i*3+2] = (Math.random()*2-1)*3; }
+    const snow = new THREE.Points(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(snowPos, 3)),
+      new THREE.PointsMaterial({color:0xf2ecd8, size:.02, transparent:true, opacity:.55, sizeAttenuation:true}));
+    scene.add(snow);
+
+    const book = new THREE.Group();
+    scene.add(book);
+    const W = 1.5, H = 1.02, pageY = .034;
+    const coverMat = new THREE.MeshStandardMaterial({color:0x6e3434, roughness:.85});
+    const coverGeo = new THREE.PlaneGeometry(W + .16, H + .14).rotateX(-Math.PI / 2);
+    const coverL = new THREE.Mesh(coverGeo, coverMat); coverL.position.set(-(W + .16) / 2, .014, 0);
+    const coverR = new THREE.Mesh(coverGeo, coverMat); coverR.position.set((W + .16) / 2, .014, 0);
+    const spine = new THREE.Mesh(new THREE.BoxGeometry(.12, .05, H + .14), coverMat); spine.position.y = .028;
+    book.add(coverL, coverR, spine);
+    // 左页与右页同朝向几何平移到书脊左侧：U 从页面左端向书脊增长，文字不镜像。
+    const leftGeo = new THREE.PlaneGeometry(W, H).rotateX(-Math.PI / 2).translate(-W / 2, 0, 0);
+    const rightGeo = new THREE.PlaneGeometry(W, H).rotateX(-Math.PI / 2).translate(W / 2, 0, 0);
+    const leftMat = new THREE.MeshStandardMaterial({roughness:.92});
+    const rightMat = new THREE.MeshStandardMaterial({roughness:.92});
+    const left = new THREE.Mesh(leftGeo, leftMat); left.position.y = pageY;
+    const right = new THREE.Mesh(rightGeo, rightMat); right.position.y = pageY;
+    book.add(left, right);
+    // 翻动页：正面贴当前右页，背面贴下一张左页；绕书脊旋转。
+    const flipFront = new THREE.Mesh(rightGeo, new THREE.MeshStandardMaterial({roughness:.92}));
+    const flipBack = new THREE.Mesh(new THREE.PlaneGeometry(W, H).rotateY(Math.PI).rotateX(-Math.PI / 2).translate(W / 2, 0, 0), new THREE.MeshStandardMaterial({roughness:.92}));
+    const flip = new THREE.Group();
+    flip.position.y = pageY + .006;
+    flip.add(flipFront, flipBack);
+    flip.visible = false;
+    book.add(flip);
+
+    const p = this.state.progress;
+    const nb = this.notebook = {
+      scene, camera, book, left, right, leftMat, rightMat, flip, snow,
+      coverL, pageY, spread:0, flipping:false, mouse:[0,0],
+      flipFrontMat:flipFront.material, flipBackMat:flipBack.material, texCache:{}, popups:[],
+      pages:{
+        cover:{spread:0, side:0, done:true},
+        puppets:{spread:0, side:1, done:!!p.prepared.puppets},
+        stage:{spread:1, side:0, done:!!(p.prepared.backdrop && p.prepared.curtain)},
+        lights:{spread:1, side:1, done:!!p.prepared.lights},
+        cookies:{spread:2, side:0, done:!!p.prepared.cookies},
+        card:{spread:2, side:1, done:p.card_step >= 3},
+        end:{spread:3, side:0, done:true},
+        finale:{spread:3, side:1, done:!!p.ending},
+      },
+      spreads:[
+        {left:"cover", right:"puppets"},
+        {left:"stage", right:"lights"},
+        {left:"cookies", right:"card"},
+        {left:"end", right:"finale"},
+      ],
+    };
+    nb.tex = key => {
+      const meta = nb.pages[key];
+      const id = key + ":" + (meta.done ? 1 : 0) + ":" + meta.side;
+      if (!nb.texCache[id]) nb.texCache[id] = drawPageTexture(key, meta.done, meta.side, lang);
+      return nb.texCache[id];
+    };
+    leftMat.map = nb.tex("cover"); rightMat.map = nb.tex("puppets");
+    // 立体纸片：文字页（扉页/尾声）不放，其余每页一个立牌。
+    for (const key of ["puppets","stage","lights","cookies","card","finale"]) {
+      const meta = nb.pages[key];
+      const pop = makePopup(key, meta.done);
+      pop.position.set(meta.side ? .8 : -.8, pageY + .008, .18);
+      pop.userData.key = key;
+      pop.visible = false;
+      book.add(pop);
+      nb.popups.push(pop);
+    }
+    $("book-prev").disabled = true;
+    $("book-next").disabled = false;
+  }
+  showPopups(spread) {
+    const nb = this.notebook;
+    let index = 0;
+    for (const pop of nb.popups) {
+      const on = nb.pages[pop.userData.key].spread === spread;
+      pop.visible = on;
+      pop.userData.stand.rotation.x = -Math.PI / 2;
+      pop.scale.setScalar(.55);
+      if (!on) continue;
+      const delay = 160 * index++;
+      setTimeout(() => {
+        if (!this.notebook || !pop.visible) return;
+        this.playSfx("paper");
+        this.playTween(600, e => {
+          const s = e * e * (3 - 2 * e);
+          pop.userData.stand.rotation.x = -Math.PI / 2 + s * (Math.PI / 2 - .27);
+          pop.scale.setScalar(.55 + s * .45);
+        });
+      }, delay);
+    }
+  }
+  async flipNotebook(dir) {
+    const nb = this.notebook;
+    if (!nb || nb.flipping || this.transition) return;
+    const next = nb.spread + dir;
+    if (next < 0 || next >= nb.spreads.length) return;
+    nb.flipping = true;
+    this.playSfx("paper");
+    this.playSfx("mumble");
+    for (const pop of nb.popups) pop.visible = false;
+    if (dir > 0) {
+      nb.flipFrontMat.map = nb.tex(nb.spreads[nb.spread].right);
+      nb.flipBackMat.map = nb.tex(nb.spreads[next].left);
+    } else {
+      nb.flipFrontMat.map = nb.tex(nb.spreads[next].right);
+      nb.flipBackMat.map = nb.tex(nb.spreads[nb.spread].left);
+    }
+    nb.flipFrontMat.needsUpdate = nb.flipBackMat.needsUpdate = true;
+    nb.flip.visible = true;
+    const from = dir > 0 ? 0 : -Math.PI, to = dir > 0 ? -Math.PI : 0;
+    await this.playTween(680, eased => {
+      nb.flip.rotation.y = from + (to - from) * eased;
+      nb.flip.position.y = nb.pageY + Math.sin(Math.PI * eased) * .15;
+    });
+    nb.spread = next;
+    nb.leftMat.map = nb.tex(nb.spreads[next].left);
+    nb.rightMat.map = nb.tex(nb.spreads[next].right);
+    nb.leftMat.needsUpdate = nb.rightMat.needsUpdate = true;
+    nb.flip.visible = false;
+    $("book-prev").disabled = next <= 0;
+    $("book-next").disabled = next >= nb.spreads.length - 1;
+    this.notebookCaption();
+    this.showPopups(next);
+    nb.flipping = false;
+  }
+  // 当前跨页的碎碎念台词：优先完成页，未完成页念计划；字幕常驻到下次翻页。
+  notebookCaption() {
+    const nb = this.notebook;
+    const {left, right} = nb.spreads[nb.spread];
+    const pick = nb.pages[right].done ? right : (nb.pages[left].done ? left : right);
+    const cap = $("book-caption");
+    cap.textContent = this.t("book." + pick + (nb.pages[pick].done ? ".done" : ".plan"));
+    cap.classList.remove("show");
+    void cap.offsetWidth;
+    cap.classList.add("show");
+  }
+  notebookFrame(dt) {
+    const nb = this.notebook, t = performance.now() / 1000;
+    // 鼠标视差：书与镜头随指针轻轻偏转，像凑在灯下看本子。
+    nb.book.rotation.y += (nb.mouse[0] * .13 - nb.book.rotation.y) * Math.min(1, dt * 5);
+    nb.book.rotation.x += (nb.mouse[1] * .09 - nb.book.rotation.x) * Math.min(1, dt * 5);
+    for (const pop of nb.popups) if (pop.visible) pop.rotation.z = Math.sin(t * 1.7 + pop.userData.phase) * .05;
+    const pos = nb.snow.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      let y = pos.getY(i) - dt * .13;
+      if (y < -.25) y = 3;
+      pos.setY(i, y);
+    }
+    pos.needsUpdate = true;
+    this.renderer.render(nb.scene, nb.camera);
+  }
+  async closeNotebook() {
+    if (!this.notebook || this.transition) return;
+    const nb = this.notebook;
+    this.transition = true;
+    try {
+      this.playSfx("paper");
+      for (const pop of nb.popups) pop.visible = false;
+      $("book-caption").classList.remove("show");
+      // 合书：左页连封面绕书脊翻过去，书身轻轻立起一点。
+      await this.playTween(600, e => {
+        const s = e * e * (3 - 2 * e);
+        nb.left.rotation.y = -Math.PI * .96 * s;
+        nb.left.position.y = nb.pageY + s * .012;
+        nb.coverL.rotation.y = -Math.PI * 1.02 * s;
+        nb.book.rotation.x = -.16 * s;
+      });
+      await this.fadeTo(1, 420);
+      this.disposeNotebook();
+      $("book-root").hidden = true;
+      document.body.classList.remove("book-on");
+      this.fadeTo(0, 760);
+    } finally { this.transition = false; }
+  }
+  disposeNotebook() {
+    this.notebook.scene.traverse(node => {
+      if (node.isMesh || node.isPoints) node.geometry.dispose();
+      const mats = Array.isArray(node.material) ? node.material : node.material ? [node.material] : [];
+      mats.forEach(m => { m.map?.dispose(); m.dispose(); });
+    });
+    this.notebook = null;
+  }
   playSfx(kind) {
     if (!this.musicOn) return;
     try {
@@ -1578,6 +1810,17 @@ class App {
       else if (kind === "curtain") noise(1.6, .05, 500, 1500);
       else if (kind === "musicbox") [1319, 1568, 1976, 2637].forEach((f, i) => tone("sine", f, .1 + i * .24, 1.4, .045));
       else if (kind === "paper") noise(.16, .04, 1800, 900);
+      else if (kind === "mumble") {
+        // 诺拉的碎碎念：动森式无意义音节，音高忽上忽下，像小孩自言自语。
+        const syllables = 3 + Math.floor(Math.random() * 4);
+        let at = 0;
+        for (let i = 0; i < syllables; i++) {
+          const base = 380 + Math.random() * 300, dur = .08 + Math.random() * .06;
+          tone("triangle", base, at, dur, .05, base * (.72 + Math.random() * .55));
+          if (Math.random() < .35) tone("sine", base * 2.1, at, dur * .7, .018);
+          at += dur + .04 + Math.random() * .05;
+        }
+      }
       else if (kind === "applause") for (let i = 0; i < 18; i++) noise(.05, .035, 1400 + Math.random() * 900, 0, i * .09 + Math.random() * .04);
     } catch {}
   }
@@ -1975,6 +2218,8 @@ class App {
     this.last = time;
     if (!this.state || $("game-screen").hidden) return;
     this.govern(dt);
+    // 立体练习本打开期间完全接管渲染循环，世界暂停更新。
+    if (this.notebook) { this.notebookFrame(dt); return; }
     if (this.holding) {
       const held = (performance.now() - this.holdStart) / 1000;
       $("hold-progress").firstElementChild.style.width = Math.min(100, held / 2 * 100) + "%";
@@ -2012,6 +2257,10 @@ class App {
     this.renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
     this.camera.aspect = Math.max(.3, canvas.clientWidth / Math.max(1, canvas.clientHeight));
     this.camera.updateProjectionMatrix();
+    if (this.notebook) {
+      this.notebook.camera.aspect = this.camera.aspect;
+      this.notebook.camera.updateProjectionMatrix();
+    }
   }
 
   // ---------- UI 绑定 ----------
@@ -2032,6 +2281,12 @@ class App {
       const b = this.bindings();
       if (["KeyW","KeyA","KeyS","KeyD","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space"].includes(event.code)) event.preventDefault();
       if ($("game-screen").hidden) return;
+      // 立体练习本开着时，方向键只管翻页。
+      if (this.notebook) {
+        if (event.code === "ArrowLeft") this.flipNotebook(-1);
+        else if (event.code === "ArrowRight") this.flipNotebook(1);
+        return;
+      }
       this.keys.add(event.code);
       if (event.repeat) return;
       if (event.code === b.view) this.toggleView();
@@ -2098,6 +2353,18 @@ class App {
       this.dist = clamp(this.dist * Math.exp(event.deltaY * .001), 1.6, 9);
     }, {passive:false});
     $("interact").onclick = () => this.interact();
+    // 立体练习本的翻页与合上：按钮拦截冒泡，页面其余部分按左右半区翻页。
+    $("book-prev").onclick = event => { event.stopPropagation(); this.flipNotebook(-1); };
+    $("book-next").onclick = event => { event.stopPropagation(); this.flipNotebook(1); };
+    $("book-close").onclick = event => { event.stopPropagation(); this.closeNotebook(); };
+    $("book-root").addEventListener("click", event => {
+      if (event.target.closest("button") || this.transition) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      this.flipNotebook(event.clientX - rect.left < rect.width / 2 ? -1 : 1);
+    });
+    $("book-root").addEventListener("mousemove", event => {
+      if (this.notebook) this.notebook.mouse = [(event.clientX / innerWidth - .5) * 2, (event.clientY / innerHeight - .5) * 2];
+    });
     $("drop-item").onclick = () => this.action("drop", {});
     $("close-dialogue").onclick = () => { $("dialogue").hidden = true; };
     $("close-chat").onclick = () => this.closeChat();
@@ -2155,6 +2422,7 @@ class App {
   // Esc 逐层关界面：先关弹出的对话框，再关面板，最后关诺拉的聊天框。
   // 返回 true 表示这次按键已经被界面消化掉，不该再传给移动逻辑。
   closeOverlays() {
+    if (this.notebook) { this.closeNotebook(); return true; }
     for (const id of ["api-dialog", "alias-dialog", "choice-dialog", "save-dialog", "warning-dialog"]) {
       const dialog = $(id);
       if (!dialog || !dialog.open) continue;
@@ -2321,6 +2589,250 @@ class App {
     this.syncSoundLabel();
     this.track = null;
   }
+}
+
+// ---------- 立体练习本的纸面：牛皮纸、钢笔字、蜡笔涂鸦 ----------
+// 固定种子的伪随机，保证每次打开同一页斑点一致。
+let PAPER_SEED = 7;
+const srand = () => (PAPER_SEED = PAPER_SEED * 16807 % 2147483647) / 2147483647;
+const HAND = "'Segoe Print','Comic Sans MS','Microsoft YaHei',cursive";
+
+function paperBase(ctx, w, h) {
+  PAPER_SEED = 7;
+  const grad = ctx.createLinearGradient(0, 0, w, h);
+  grad.addColorStop(0, "#f0e4c3"); grad.addColorStop(.55, "#eadbb4"); grad.addColorStop(1, "#e0cc9a");
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
+  for (let i = 0; i < 80; i++) {
+    ctx.fillStyle = "rgba(120,90,50," + (.03 + srand() * .06).toFixed(3) + ")";
+    ctx.beginPath(); ctx.arc(srand() * w, srand() * h, 1 + srand() * 3, 0, 7); ctx.fill();
+  }
+  const edge = ctx.createRadialGradient(w / 2, h / 2, h * .3, w / 2, h / 2, w * .7);
+  edge.addColorStop(0, "rgba(0,0,0,0)"); edge.addColorStop(1, "rgba(90,60,30,.2)");
+  ctx.fillStyle = edge; ctx.fillRect(0, 0, w, h);
+  // 练习本横线与左侧装订孔
+  ctx.strokeStyle = "rgba(180,80,80,.22)"; ctx.lineWidth = 1;
+  for (let y = 108; y < h - 18; y += 46) { ctx.beginPath(); ctx.moveTo(26, y); ctx.lineTo(w - 26, y); ctx.stroke(); }
+  ctx.fillStyle = "rgba(80,60,40,.25)";
+  for (let y = 84; y < h; y += 96) { ctx.beginPath(); ctx.arc(22, y, 7, 0, 7); ctx.fill(); }
+}
+
+function writeText(ctx, text, x, y, size, color, align = "left") {
+  ctx.fillStyle = color; ctx.font = size + "px " + HAND;
+  ctx.textAlign = align; ctx.textBaseline = "top";
+  String(text).split("\n").forEach((line, i) => ctx.fillText(line, x, y + i * size * 1.55));
+}
+
+function penPath(ctx, pts, color = "#2b3a55", lw = 3.2, close = false) {
+  ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.lineCap = "round"; ctx.lineJoin = "round";
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+  if (close) ctx.closePath();
+  ctx.stroke();
+}
+
+function fillPath(ctx, pts, color) {
+  ctx.fillStyle = color; ctx.beginPath();
+  pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+  ctx.closePath(); ctx.fill();
+}
+
+const INK = "#2b3a55", PENCIL = "#8a8578", CRAYON = {red:"#c94f43", brown:"#a4713f", gold:"#d9a441", green:"#5f8a52", blue:"#5a7aa8", white:"#f6f0df"};
+
+// 一只袜子木偶：袜身、条纹、纽扣眼、缝嘴。done 上蜡笔色，否则铅笔线稿。
+function sockPuppet(ctx, cx, cy, scale, done, tilt = 0) {
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate(tilt); ctx.scale(scale, scale);
+  const body = [[-52,-90],[30,-96],[58,-40],[62,20],[44,78],[-8,86],[-50,66],[-64,10],[-58,-40]];
+  if (done) fillPath(ctx, body, CRAYON.red);
+  penPath(ctx, body, done ? "#8c3232" : PENCIL, 3.4, true);
+  if (done) { ctx.strokeStyle = CRAYON.white; ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.moveTo(-56, -30); ctx.quadraticCurveTo(0, -12, 58, -34); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-50, 22); ctx.quadraticCurveTo(0, 36, 50, 16); ctx.stroke(); }
+  // 头顶绒球、纽扣眼、缝嘴
+  if (done) { ctx.fillStyle = CRAYON.white; ctx.beginPath(); ctx.arc(-6, -104, 14, 0, 7); ctx.fill(); }
+  penPath(ctx, [[-20,-104],[-8,-104]], done ? "#8c3232" : PENCIL, 3);
+  ctx.fillStyle = done ? "#2c2418" : PENCIL;
+  ctx.beginPath(); ctx.arc(-26, -62, 7, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(14, -62, 7, 0, 7); ctx.fill();
+  penPath(ctx, [[-18,-38],[0,-30],[18,-40]], done ? "#8c3232" : PENCIL, 3);
+  ctx.restore();
+}
+
+function drawDoodle(ctx, key, done) {
+  const line = done ? "#8c3232" : PENCIL;
+  if (key === "puppets") {
+    sockPuppet(ctx, 384, 330, 1.1, done);
+    if (done) { ctx.fillStyle = INK; ctx.font = "30px " + HAND; ctx.fillText("×3", 500, 396); }
+  } else if (key === "stage") {
+    // 纸板小山 + 小屋，两侧波浪帘
+    if (done) fillPath(ctx, [[150,452],[268,318],[388,452]], CRAYON.brown);
+    penPath(ctx, [[150,452],[268,318],[388,452]], line, 3.6, true);
+    if (done) fillPath(ctx, [[400,452],[400,362],[472,326],[546,362],[546,452]], CRAYON.gold);
+    penPath(ctx, [[400,452],[400,362],[472,326],[546,362],[546,452]], line, 3.6, true);
+    penPath(ctx, [[442,452],[442,394],[506,394],[506,452]], line, 3);
+    for (const s of [-1, 1]) {
+      const x0 = s < 0 ? 96 : 656;
+      if (done) fillPath(ctx, [[x0,300],[x0 + s * 46,300],[x0 + s * 30,470],[x0,470]], CRAYON.red);
+      penPath(ctx, [[x0,300],[x0 + s * 46,300],[x0 + s * 30,470],[x0,470]], line, 3.2, true);
+    }
+  } else if (key === "lights") {
+    // 一串垂弧灯泡
+    penPath(ctx, [[150,300],[260,360],[384,308],[508,364],[618,300]], line, 3.4);
+    [190, 300, 384, 470, 580].forEach((x, i) => {
+      const y = [318, 368, 320, 372, 314][i];
+      if (done) { ctx.fillStyle = i % 2 ? CRAYON.gold : CRAYON.red; ctx.beginPath(); ctx.arc(x, y + 20, 17, 0, 7); ctx.fill(); }
+      penPath(ctx, [[x - 12, y], [x + 12, y], [x + 12, y + 8], [x - 12, y + 8]], line, 2.6, true);
+      ctx.beginPath(); ctx.arc(x, y + 28, 13, 0, Math.PI * 2); ctx.stroke();
+    });
+    if (done) { ctx.fillStyle = CRAYON.gold; [190, 300, 384, 470, 580].forEach((x, i) => {
+      const y = [318, 368, 320, 372, 314][i]; ctx.beginPath(); ctx.arc(x, y + 28, 9, 0, 7); ctx.fill(); }); }
+  } else if (key === "cookies") {
+    if (done) { ctx.fillStyle = CRAYON.white; ctx.beginPath(); ctx.ellipse(384, 430, 170, 46, 0, 0, 7); ctx.fill(); }
+    penPath(ctx, [[214,430],[240,388],[528,388],[554,430],[528,468],[240,468]], line, 3.4, true);
+    [[330,392],[410,372],[470,404]].forEach(([x, y], i) => {
+      if (done) { ctx.fillStyle = CRAYON.brown; ctx.beginPath(); ctx.arc(x, y, 30, 0, 7); ctx.fill(); }
+      ctx.beginPath(); ctx.arc(x, y, 30, 0, 7); penPath(ctx, [], line, 3.2, false); ctx.stroke();
+      ctx.fillStyle = done ? "#5c3a1e" : PENCIL;
+      [[-8,-6],[9,2],[-2,10]].forEach(([dx, dy]) => { ctx.beginPath(); ctx.arc(x + dx, y + dy, 4, 0, 7); ctx.fill(); });
+    });
+  } else if (key === "card") {
+    if (done) fillPath(ctx, [[268,318],[500,318],[500,452],[268,452]], CRAYON.white);
+    penPath(ctx, [[268,318],[500,318],[500,452],[268,452]], line, 3.6, true);
+    penPath(ctx, [[268,318],[384,404],[500,318]], line, 3.2);
+    ctx.fillStyle = done ? CRAYON.red : PENCIL;
+    ctx.beginPath();
+    ctx.moveTo(384, 442); ctx.bezierCurveTo(352, 414, 360, 386, 384, 396); ctx.bezierCurveTo(408, 386, 416, 414, 384, 442); ctx.fill();
+  } else if (key === "end") {
+    // 省略号与一颗手绘星
+    ctx.fillStyle = done ? CRAYON.gold : PENCIL;
+    ctx.beginPath();
+    for (let i = 0; i < 5; i++) {
+      const a = -Math.PI / 2 + i * Math.PI * 2 / 5;
+      const r = i % 2 ? 14 : 34;
+      ctx[i ? "lineTo" : "moveTo"](384 + Math.cos(a) * r, 336 + Math.sin(a) * r);
+    }
+    ctx.closePath(); ctx.fill();
+    if (done) { ctx.fillStyle = CRAYON.red; [[300,410],[384,432],[468,410]].forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); ctx.fill(); }); }
+  } else if (key === "finale") {
+    // 小舞台全景：拉开的帘、三个木偶、聚光
+    if (done) fillPath(ctx, [[180,470],[180,286],[588,286],[588,470]], CRAYON.blue);
+    penPath(ctx, [[180,470],[180,286],[588,286],[588,470]], line, 3.8, true);
+    for (const [x0, x1] of [[180, 296], [472, 588]]) {
+      if (done) fillPath(ctx, [[x0,286],[x1,286],[x1 - 26,470],[x0 + 26,470]], CRAYON.red);
+      penPath(ctx, [[x0,286],[x1,286],[x1 - 26,470],[x0 + 26,470]], line, 3);
+    }
+    [[300, .8], [384, 1], [468, .8]].forEach(([x, s]) => sockPuppet(ctx, x, 430 - s * 20, s * .62, done, (x - 384) * .0016));
+    if (done) { ctx.fillStyle = CRAYON.gold;
+      [[232,262],[384,236],[536,262]].forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x, y, 12, 0, 7); ctx.fill(); }); }
+  }
+}
+
+function drawPageTexture(key, done, side, lang) {
+  const T = k => window.townI18n ? window.townI18n.t(lang, k) : "";
+  const canvas = document.createElement("canvas");
+  canvas.width = 768; canvas.height = 576;
+  const ctx = canvas.getContext("2d");
+  paperBase(ctx, canvas.width, canvas.height);
+  // 书脊阴影：右页贴图左端在书脊，左页贴图右端在书脊（左页几何 U 反向）。
+  const shadow = ctx.createLinearGradient(side ? 0 : canvas.width, 0, side ? 90 : canvas.width - 90, 0);
+  shadow.addColorStop(0, "rgba(60,40,20,.34)"); shadow.addColorStop(1, "rgba(60,40,20,0)");
+  ctx.fillStyle = shadow; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const title = T("book." + key + ".title"), body = T("book." + key + ".body");
+  writeText(ctx, title, 58, 44, 40, done ? "#7c2d24" : "#5c5850");
+  writeText(ctx, body, 58, 130, 27, INK);
+  drawDoodle(ctx, key, done);
+  if (!done) writeText(ctx, T("book.todo"), 706, 512, 22, PENCIL, "right");
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
+// 立牌纸卡底：米白圆角纸片加边缘做旧，形象画在纸卡上。
+function popupCard(ctx, w, h) {
+  const r = 14;
+  ctx.fillStyle = "#f4ecd8";
+  ctx.beginPath();
+  ctx.moveTo(r, 4); ctx.lineTo(w - r, 4); ctx.quadraticCurveTo(w - 4, 4, w - 4, r);
+  ctx.lineTo(w - 4, h - r); ctx.quadraticCurveTo(w - 4, h - 4, w - r, h - 4);
+  ctx.lineTo(r, h - 4); ctx.quadraticCurveTo(4, h - 4, 4, h - r);
+  ctx.lineTo(4, r); ctx.quadraticCurveTo(4, 4, r, 4);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(120,90,50,.4)"; ctx.lineWidth = 2.5; ctx.stroke();
+}
+
+// 立牌画：每页一个放大主角，完成度决定彩色或线稿。
+function drawPopupTexture(key, done) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 256; canvas.height = 224;
+  const ctx = canvas.getContext("2d");
+  popupCard(ctx, canvas.width, canvas.height);
+  const line = done ? "#8c3232" : PENCIL;
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  if (key === "puppets") sockPuppet(ctx, 128, 118, 1.05, done);
+  else if (key === "stage") {
+    for (const s of [-1, 1]) {
+      const x0 = 128 + s * 66;
+      if (done) fillPath(ctx, [[x0,36],[x0 + s * 52,36],[x0 + s * 36,196],[x0,196]], CRAYON.red);
+      penPath(ctx, [[x0,36],[x0 + s * 52,36],[x0 + s * 36,196],[x0,196]], line, 3.4, true);
+    }
+    if (done) fillPath(ctx, [[92,196],[128,120],[168,196]], CRAYON.brown);
+    penPath(ctx, [[92,196],[128,120],[168,196]], line, 3.4, true);
+    penPath(ctx, [[176,196],[176,150],[208,132],[208,196]], line, 3);
+  } else if (key === "lights") {
+    penPath(ctx, [[40,60],[128,110],[216,60]], line, 4);
+    [[60,92],[128,116],[196,92]].forEach(([x, y], i) => {
+      if (done) { ctx.fillStyle = i % 2 ? CRAYON.gold : CRAYON.red; ctx.beginPath(); ctx.arc(x, y + 26, 24, 0, 7); ctx.fill(); }
+      ctx.beginPath(); ctx.arc(x, y + 26, 24, 0, 7); penPath(ctx, [], line, 3.4, false); ctx.stroke();
+      penPath(ctx, [[x - 10, y + 8], [x + 10, y + 8]], line, 3);
+    });
+  } else if (key === "cookies") {
+    if (done) { ctx.fillStyle = CRAYON.white; ctx.beginPath(); ctx.ellipse(128, 190, 96, 28, 0, 0, 7); ctx.fill(); }
+    penPath(ctx, [[32,190],[52,156],[204,156],[224,190],[204,218],[52,218]], line, 3.6, true);
+    [[86,136],[146,108],[186,148]].forEach(([x, y]) => {
+      if (done) { ctx.fillStyle = CRAYON.brown; ctx.beginPath(); ctx.arc(x, y, 26, 0, 7); ctx.fill(); }
+      ctx.beginPath(); ctx.arc(x, y, 26, 0, 7); ctx.strokeStyle = line; ctx.lineWidth = 3.4; ctx.stroke();
+      ctx.fillStyle = done ? "#5c3a1e" : PENCIL;
+      [[-6,-6],[8,0],[-2,8]].forEach(([dx, dy]) => { ctx.beginPath(); ctx.arc(x + dx, y + dy, 3.6, 0, 7); ctx.fill(); });
+    });
+  } else if (key === "card") {
+    if (done) fillPath(ctx, [[62,66],[194,66],[194,190],[62,190]], CRAYON.white);
+    penPath(ctx, [[62,66],[194,66],[194,190],[62,190]], line, 3.8, true);
+    penPath(ctx, [[62,66],[128,140],[194,66]], line, 3.4);
+    ctx.fillStyle = done ? CRAYON.red : PENCIL;
+    ctx.beginPath(); ctx.moveTo(128, 182); ctx.bezierCurveTo(102, 158, 108, 134, 128, 142); ctx.bezierCurveTo(148, 134, 154, 158, 128, 182); ctx.fill();
+  } else if (key === "finale") {
+    if (done) fillPath(ctx, [[36,204],[36,40],[220,40],[220,204]], CRAYON.blue);
+    penPath(ctx, [[36,204],[36,40],[220,40],[220,204]], line, 4, true);
+    for (const [x0, x1] of [[36, 92], [164, 220]]) {
+      if (done) fillPath(ctx, [[x0,40],[x1,40],[x1 - 14,204],[x0 + 14,204]], CRAYON.red);
+      penPath(ctx, [[x0,40],[x1,40],[x1 - 14,204],[x0 + 14,204]], line, 3, true);
+    }
+    [[100, .8], [128, 1], [156, .8]].forEach(([x, s]) => sockPuppet(ctx, x, 178 - s * 14, s * .46, done, 0));
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+// 立体纸片立牌：一块主画板配两条纸斜撑，弹出时从平躺立起并轻轻摇摆。
+function makePopup(key, done) {
+  const group = new THREE.Group();
+  const stand = new THREE.Group();
+  const material = new THREE.MeshStandardMaterial({map:drawPopupTexture(key, done), transparent:true, alphaTest:.08, side:THREE.DoubleSide, roughness:.9});
+  const board = new THREE.Mesh(new THREE.PlaneGeometry(.44, .385), material);
+  board.position.y = .19;
+  stand.add(board);
+  const legMat = new THREE.MeshStandardMaterial({color:0xefe3c2, roughness:1, side:THREE.DoubleSide});
+  for (const s of [-1, 1]) {
+    const leg = new THREE.Mesh(new THREE.PlaneGeometry(.3, .34), legMat);
+    leg.position.set(s * .1, .15, -.09);
+    leg.rotation.x = .95;
+    stand.add(leg);
+  }
+  stand.rotation.x = -Math.PI / 2;
+  group.add(stand);
+  group.userData = {stand, phase: Math.random() * 6.28, key};
+  return group;
 }
 
 try {

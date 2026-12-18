@@ -141,6 +141,23 @@ h1,h2,h3{font-weight:600;margin:.4em 0}
 body.cinema-on .hud-top,body.cinema-on .hotbar,body.cinema-on .objective,body.cinema-on .subtitle,body.cinema-on #hint{opacity:0;pointer-events:none;transition:opacity .25s}
 #cinema-progress::after{content:"";display:block;height:100%;background:#d4a16c;width:var(--shot,0)}
 .night-vignette{position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 180px 60px #06090cd0}
+/* 诺拉的立体练习本：全屏纸书层，比渐黑层低一级，进出都从黑里淡入淡出。 */
+#book-root{position:absolute;inset:0;z-index:44;cursor:pointer;user-select:none;-webkit-user-select:none}
+#book-root[hidden]{display:none}
+body.book-on .hud-top,body.book-on .hotbar,body.book-on .objective,body.book-on .subtitle,body.book-on #hint,
+body.book-on #interact,body.book-on #carry-status,body.book-on #hold-progress,body.book-on #dialogue,
+body.book-on #night-vignette,body.book-on #game-error,body.book-on #save-status{opacity:0;pointer-events:none;transition:opacity .3s}
+#book-title{position:absolute;top:20px;left:50%;transform:translateX(-50%);color:#e9dcbd;letter-spacing:6px;font-size:14px;font-family:"SimSun",serif;opacity:.72;z-index:2;pointer-events:none}
+#book-caption{position:absolute;bottom:64px;left:50%;transform:translateX(-50%);max-width:min(640px,88vw);background:#ead9b3;color:#3a2c1a;font-family:"Segoe Print","Microsoft YaHei";font-size:15px;line-height:1.6;padding:10px 24px;border-radius:3px;border-left:3px solid #8c3232;box-shadow:0 6px 22px #0009;opacity:0;transition:opacity .45s;text-align:center;z-index:2;pointer-events:none}
+#book-caption.show{opacity:1}
+.book-arrow{position:absolute;top:50%;transform:translateY(-50%);width:54px;height:76px;font-size:34px;line-height:1;color:#f2e8d4;background:#1c2824bd;border:1px solid #d4a16c55;border-radius:10px;z-index:3;cursor:pointer;transition:opacity .25s,background .2s}
+.book-arrow:hover{background:#2c3a33d0}
+.book-arrow:disabled{opacity:.12;cursor:default}
+#book-prev{left:2.5%}
+#book-next{right:2.5%}
+#book-close{position:absolute;top:16px;right:20px;padding:7px 16px;font-size:13px;letter-spacing:2px;color:#f2e8d4;background:#1c2824bd;border:1px solid #d4a16c55;border-radius:8px;z-index:3;cursor:pointer}
+#book-close:hover{background:#5d2733cc}
+#book-hint{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);color:#f2e8d480;font-size:12px;letter-spacing:1px;z-index:2;pointer-events:none}
 /* 弹窗 */
 dialog{border:0;padding:0;background:transparent;max-width:none}
 dialog::backdrop{background:#10181588}
