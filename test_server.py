@@ -23,6 +23,63 @@ class RuleFlow(unittest.TestCase):
         self.now += 1.0
         game.act(self.p, dict(action=action, **data), now=self.now)
 
+    def test_deer_patrol_ride_and_release(self):
+        trail = game.DEER_TRAIL
+        for a, b in zip(trail, trail[1:] + trail[:1]):
+            self.assertTrue(game.slope_path(a, b))
+        self.p.update(alias="冬青", position=[47, 30], deer_start=self.now, deer_stop=self.now)
+        self.do("pet_deer")
+        self.do("mount")
+        self.assertTrue(self.p["riding"])
+        self.assertGreater(game.SLOPE["speed"], game.SPEED_RUN)
+        self.do("move", position=[50, 30])
+        self.assertEqual(game.deer_state(self.p, self.now)["position"], [50, 30])
+        with self.assertRaises(game.RuleError):
+            self.do("enter", target="library")
+        self.do("dismount")
+        self.assertFalse(self.p["riding"])
+        self.assertGreater(math.dist(self.p["position"], [50, 30]), 1)
+        self.assertNotEqual(game.deer_state(self.p, self.now + 6)["position"], [50, 30])
+
+    def test_ride_with_quest_cargo(self):
+        for item in ("cloth", "lights", "cardboard"):
+            with self.subTest(item=item):
+                self.p = game.new_game("旅人")
+                self.p.update(position=[50.27, 29.86], glasses=True, carrying=item,
+                              deer_start=self.now-1.15, deer_stop=self.now)
+                self.do("mount")
+                self.assertTrue(self.p["riding"])
+                self.assertEqual(self.p["carrying"], item)
+                self.do("move", position=[51, 30])
+                self.do("dismount")
+                self.assertFalse(self.p["riding"])
+                self.assertEqual(self.p["carrying"], item)
+                self.assertFalse(self.p.get("dropped"))
+                self.do("drop")
+                self.assertEqual(self.p["dropped"]["item"], item)
+
+    def test_deer_boundaries(self):
+        self.p.update(alias="冬青", glasses=True)
+        with self.assertRaises(game.RuleError):
+            self.do("mount")
+        for scene, point in (("town", [0, 0]), ("library", [48, 30])):
+            self.p.update(scene=scene, position=point, deer_trail=[point])
+            with self.assertRaises(game.RuleError):
+                self.do("mount")
+        self.p.update(scene="town", position=[48, 30], riding=True)
+        with self.assertRaises(game.RuleError):
+            self.do("move", position=[41, 30])
+
+    def test_deer_stops_for_player_and_resumes(self):
+        self.p.update(alias="冬青", position=[47, 30], deer_start=self.now)
+        self.do("move", position=[47.5, 30])
+        stopped = game.deer_state(self.p, self.now)
+        self.assertTrue(stopped["stopped"])
+        self.assertEqual(stopped, game.deer_state(self.p, self.now + 5))
+        self.do("move", position=[44, 30])
+        self.assertFalse(game.deer_state(self.p, self.now)["stopped"])
+        self.assertNotEqual(stopped["position"], game.deer_state(self.p, self.now + 1)["position"])
+
     def test_street_props_and_park_exit(self):
         for point in [(-8.4, -4.6), (9.4, -10.5), (31.08, 42.7), (33.88, 38.2)]:
             with self.subTest(point=point):
@@ -96,6 +153,28 @@ class RuleFlow(unittest.TestCase):
         self.p["position"] = [obj["x"], obj["y"]]
         self.p["foot"] = game.elevation(scene["map"], scene["level"], obj["x"], obj["y"])
         self.do("interact", target=key, **data)
+
+    def test_exits_return_to_their_own_outdoor_door(self):
+        for entrance in game.SCENES["town"]["objects"]:
+            if entrance["kind"] != "door":
+                continue
+            with self.subTest(door=entrance["id"]):
+                self.p = game.new_game("旅人")
+                self.p.update(glasses=True, phase="night" if entrance["id"] == "chimney" else "morning")
+                self.hit(entrance["id"])
+                self.assertEqual(self.p["scene"], entrance["dest"])
+                exit_door = next(o for o in game.objects(self.p) if o.get("dest") == "town")
+                self.hit(exit_door["id"])
+                self.assertEqual(self.p["scene"], "town")
+                self.assertTrue(game.nearby(self.p, entrance))
+                self.assertEqual(self.p["position"], exit_door["spawn"])
+                x, y = self.p["position"]
+                height = game.elevation_exact("town", 0, x, y)
+                self.assertIsNotNone(height)
+                self.assertTrue(any(game.walkable("town", 0, x+dx, y+dy, height) is not None
+                                    for dx, dy in ((.48, 0), (-.48, 0), (0, .48), (0, -.48))))
+                self.do("interact", target=entrance["id"])
+                self.assertEqual(self.p["scene"], entrance["dest"])
 
     def visit(self, scene):
         if self.p["scene"] == scene:

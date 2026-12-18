@@ -2,6 +2,8 @@ import * as THREE from "/game/vendor/three.module.min.js";
 import { GLTFLoader } from "/game/vendor/loaders/GLTFLoader.js";
 import { Navigation } from "/game/navigation.js";
 import { WinterEnvironment } from "/game/winter.js";
+import { TownClock } from "/game/sky.js";
+import { Reindeer, onSlope } from "/game/reindeer.js";
 import { makeProp, propKey } from "/game/props.js";
 
 const $ = id => document.getElementById(id);
@@ -169,6 +171,7 @@ class App {
     this.figures = new Map();
     this.lighting = new THREE.Group();
     this.winter = new WinterEnvironment();
+    this.dayClock = new TownClock();
     this.scene.add(this.lighting);
     this.worldRoot = new THREE.Group();
     this.scene.add(this.worldRoot);
@@ -218,7 +221,7 @@ class App {
             comfort: saved.comfort !== false, focusDot: saved.focusDot !== false,
             lookX: Number.isFinite(saved.lookX) ? clamp(saved.lookX,25,150) : null,
             lookY: Number.isFinite(saved.lookY) ? clamp(saved.lookY,25,150) : null,
-            weather:saved.weather === "cycle" ? "cycle" : "story",
+            weather:saved.weather === "slow" ? "slow" : "cycle",
             sound: saved.sound !== false};
   }
   savePrefs() { localStorage.setItem("apple-town-settings", JSON.stringify(this.prefs)); }
@@ -383,7 +386,11 @@ class App {
 
   async loadWorld() {
     const [townData, castData] = await Promise.all([this.getData("town"), this.getData("characters")]);
-    const [town, castScene] = await Promise.all([this.getModel(townData.asset, true), this.getModel(castData.asset)]);
+    const [town, castScene, deerModel, skyModel] = await Promise.all([
+      this.getModel(townData.asset, true), this.getModel(castData.asset), this.getModel("reindeer.glb"),
+      this.getModel("winter_sky.glb")
+    ]);
+    this.winter.sky.load(skyModel);
     this.townModel = town;
     this.castMeta = castData.cast;
     this.castAnimations = {};
@@ -398,6 +405,8 @@ class App {
     santa.scale.setScalar(1.52 / (castData.cast.santa.height || 1.52));
     this.character = santa;
     this.avatar.add(santa);
+    this.deer = new Reindeer(deerModel, santa, sprite("雪坡驯鹿"));
+    this.scene.add(deerModel);
     this.town = {data:townData, model:town};
     this.preloadInteriors();
   }
@@ -544,6 +553,7 @@ class App {
   }
   setNav(info, position) {
     this.resetComfortCamera();
+    if (info.map !== "town") this.pitch = Math.max(.04, this.pitch);
     const stairFloor = info.map === "flower" && info.level === 0;
     this.nav = new Navigation(this.currentData.levels[info.level], stairFloor ? .42 : 1.8);
     // 环路路缘石：从导航数据里带上，用来挡住直接横跨路缘的移动。
@@ -625,6 +635,7 @@ class App {
       }
     }
     const lamps = this.currentData?.lamps || [];
+    this.streetLights = [];
     // 室内保留主灯，再优先覆盖尚未照亮的位置，避免舞台或柜台的邻灯重复占用着色开销。
     const selected = [];
     if (!town) {
@@ -640,6 +651,7 @@ class App {
       const energy = night ? lamp.energy * .9 : lamp.energy * (town ? .35 : .6);
       const light = new THREE.PointLight(new THREE.Color().setRGB(...lamp.color), clamp(energy * .055, 0, 30), 13);
       light.position.set(lamp.position[0], lamp.position[2], -lamp.position[1]);
+      if (town) this.streetLights.push({light, power:light.intensity});
       this.lighting.add(light);
     }
     $("night-vignette").hidden = !night;
@@ -650,9 +662,21 @@ class App {
     const previous = this.state;
     this.state = state;
     const p = state.progress;
+    if (!!previous?.progress?.riding !== this.riding) {
+      this.position = p.position.slice();
+      this.foot = this.nav.elevation(...p.position) ?? 0;
+      this.route = [];
+      this.goal = null;
+      this.jumpY = this.jumpVel = this.stepLift = 0;
+      this.lastSentPos = null;
+      this.character.position.set(0, 0, 0);
+      this.character.rotation.x = 0;
+      this.resetComfortCamera();
+    }
     const info = state.world.scenes[p.scene];
     $("location").textContent = info.name;
-    $("phase-name").textContent = this.t("phase." + p.phase) || state.world.phase;
+    this.dayClock.sync(p);
+    this.updateTimeLabel();
     $("game-error").textContent = "";
     if (initial || previous?.progress?.scene !== p.scene) {
       this.switchScene(p.scene, p.position);
@@ -666,16 +690,21 @@ class App {
     }
     this.syncMarkers(state.world.objects);
     if (this.carriedId !== p.carrying) {
-      if (this.carriedProp) this.avatar.remove(this.carriedProp);
+      this.carriedProp?.removeFromParent();
       this.carriedId = p.carrying;
       this.carriedProp = p.carrying ? makeProp(p.carrying) : null;
-      if(this.carriedProp){
-        this.carriedProp.position.set(0,.46,.29);
-        this.avatar.add(this.carriedProp);
+    }
+    if (this.carriedProp) {
+      const holder = this.riding ? this.deer.body : this.avatar;
+      if (this.carriedProp.parent !== holder) {
+        if (this.riding) this.carriedProp.position.set(0,.27,-.54);
+        else this.carriedProp.position.set(0,.46,.29);
+        holder.add(this.carriedProp);
       }
     }
     this.syncFigures(state);
     this.syncHud(p);
+    $("interact").style.bottom = this.riding ? "calc(100% - 125px)" : "";
     this.syncDialogue(p, previous);
     this.updateMusic();
     if (previous && p.detected > previous.progress.detected) $("warning-dialog").showModal();
@@ -828,7 +857,11 @@ class App {
       hotbar.append(button);
     }
     $("carry-status").hidden = !p.carrying;
-    if (p.carrying) $("carry-label").textContent = "抱着：" + (BIG_NAMES[p.carrying] || p.carrying) + " · 走得慢";
+    $("drop-item").hidden = this.riding;
+    if (p.carrying) {
+      const name = BIG_NAMES[p.carrying] || p.carrying;
+      $("carry-label").textContent = this.riding ? name + " · 已放在鹿鞍后" : "抱着：" + name + " · 走得慢";
+    }
     $("current-goal").textContent = this.tr(this.state.world.goal) || this.state.world.goal;
     const list = $("task-list");
     list.replaceChildren();
@@ -840,8 +873,9 @@ class App {
     list.append(big);
     const modules = [["puppets","缝三只木偶，一只给圣诞老人，两只给孩子"],["backdrop","挂上舞台的背景，让雪夜有地方落"],["curtain","缝一条布帘，等它拉开"],["lights","把旧灯串点亮"],["cookies","烤一点圣诞点心，放在台口"]];
     // 新手引导还没走到社区中心：清单先不展开，只留一行提示。
+    // 翻过诺拉的练习本也算解锁——她把要做的事都写进去了。
     // 老存档没有 stage_seen 字段，只要已经动过手或过了上午，就当作已解锁。
-    const unlocked = !!p.stage_seen || Object.values(p.prepared || {}).some(Boolean) || p.phase !== "morning";
+    const unlocked = !!p.diary_read || !!p.stage_seen || Object.values(p.prepared || {}).some(Boolean) || p.phase !== "morning";
     if (!unlocked) {
       const row = document.createElement("div");
       row.className = "muted";
@@ -866,7 +900,8 @@ class App {
       }
     }
     const objective = $("objective");
-    const goal = this.state.world.goal || "";
+    // 读过练习本、还没去社区中心时，目标 tip 指向社区中心。
+    const goal = p.diary_read && !p.stage_seen ? this.t("task.go-hall") : (this.state.world.goal || "");
     objective.textContent = goal ? "目标 · " + (this.tr(goal) || goal) : "";
     objective.hidden = !goal;
     const clues = $("clue-list");
@@ -914,11 +949,23 @@ class App {
   }
 
   // ---------- 音乐 ----------
+  updateTimeLabel() {
+    const clock = this.dayClock;
+    const phase = clock.period(this.state.progress.ending);
+    const minute = Math.floor(clock.hour*60);
+    const pad = n => String(n).padStart(2,"0");
+    const label = this.t("phase." + phase);
+    $("phase-name").textContent = clock.transition ? label :
+      label + " · " + pad(Math.floor(minute/60)) + ":" + pad(minute%60);
+    this.lastMinute = minute;
+    this.skyPhase = phase;
+  }
   updateMusic() {
-    if (!this.musicOn || !this.state) return;
+    if (!this.musicOn || !this.state?.progress) return;
     const p = this.state.progress;
     let id = this.prefs.music;
-    if (id === "auto") id = p.phase === "night" ? "night" : p.phase === "christmas" ? "show" : p.phase === "dusk" ? "hearth" : (p.scene === "town" ? "day" : "hearth");
+    const phase = this.skyPhase || p.phase;
+    if (id === "auto") id = phase === "night" ? "night" : phase === "christmas" ? "show" : phase === "dusk" ? "hearth" : (p.scene === "town" ? "day" : "hearth");
     if (this.track !== id) {
       this.track = id;
       this.musicAudio ??= new Audio();
@@ -945,6 +992,12 @@ class App {
     const p = this.state.progress;
     const objects = this.state.world.objects;
     const rows = [];
+    if (this.riding) return [{obj:{id:"dismount"}, d:0}];
+    if (p.scene === "town" && this.deer?.point) {
+      const [x,y] = this.deer.point;
+      const d = Math.hypot(x-this.position[0], y-this.position[1]);
+      if (d <= 2.2) rows.push({obj:{id:"reindeer", label:"雪坡驯鹿"}, d});
+    }
     for (const obj of objects) {
       const d = Math.hypot(obj.x - this.position[0], obj.y - this.position[1]);
       if (obj.id === "stairs" && this.currentMap === "flower" && (d > .85 || this.foot < 2.8)) continue;
@@ -961,6 +1014,14 @@ class App {
     const best = rows[0];
     if (!best) { button.hidden = true; this.holdCandidate = null; $("hold-progress").hidden = true; return; }
     const obj = best.obj;
+    if (obj.id === "dismount" || obj.id === "reindeer") {
+      const keys = this.bindings();
+      button.textContent = this.keyLabel(keys.pickup) + (this.riding
+        ? " · 下鹿   " + this.keyLabel(keys.view) + " · 切换视角" : " · 雪坡驯鹿");
+      button.hidden = false;
+      this.holdCandidate = null;
+      return;
+    }
     let verb = "互动";
     if (obj.kind === "door") verb = obj.dest === "town" ? "离开" : "进入";
     else if (["glasses","socks","thread","cotton","buttons","paint"].includes(obj.id)) verb = "拿起";
@@ -981,6 +1042,18 @@ class App {
     const obj = best.obj;
     // 诺拉的练习本：纯客户端立体书，不走服务端动作。
     if (obj.id === "diary") { this.openNotebook(); return; }
+    if (obj.id === "dismount") return this.deerAction("dismount");
+    if (obj.id === "reindeer") {
+      if (this.jumpY || this.jumpVel) return;
+      this.route = [];
+      this.goal = null;
+      this.keys.clear();
+      document.exitPointerLock?.();
+      this.choose("雪坡驯鹿", [
+        {label:"骑上驯鹿", value:"mount"}, {label:"摸摸鹿角", value:"pet_deer"}
+      ], action => this.deerAction(action));
+      return;
+    }
     if (obj.id === "stairs") {
       this.stairPending = true;
       const scene = this.state.progress.scene;
@@ -1016,6 +1089,38 @@ class App {
     }
     if (obj.id === "bedside") { this.beginHold(); return; }
     await this.action("interact", {target:obj.id});
+  }
+  get riding() {
+    return this.state?.progress?.scene === "town" && !!this.state.progress.riding;
+  }
+  async deerAction(kind) {
+    if (this.deerPending) return;
+    this.deerPending = true;
+    this.keys.clear();
+    try {
+      await this.moveTask;
+      const pos = this.position.slice();
+      if (pos.some((v,i) => v !== this.state.progress.position[i]))
+        await this.postMove(pos, !!this.sprinting);
+      const state = await this.api.request("action", {action:kind, revision:this.state.revision});
+      this.applyState(state);
+      if (kind === "pet_deer") {
+        this.deer.petTime = 1.7;
+        const [x, y] = state.world.deer.position;
+        this.avatar.rotation.y = Math.atan2(x-this.position[0], this.position[1]-y);
+        this.speakBlip(880);
+      }
+      if (kind === "mount") {
+        this.deer.petTime = 0;
+        $("dialogue").hidden = true;
+        this.avatar.rotation.y = this.yaw + Math.PI;
+      }
+    } catch (error) {
+      if (error.status === 409) this.applyState(await this.api.request("session"), true);
+      this.flash(error.message);
+    } finally {
+      this.deerPending = false;
+    }
   }
   beginHold() {
     if (this.holding) return;
@@ -1088,6 +1193,7 @@ class App {
     this.busy = true;
     try {
       const state = await this.api.request("action", {action:kind, revision:this.state.revision, ...data});
+      if (kind === "load_slot" || kind === "restart") this.dayClock.sync(state.progress, true);
       this.applyState(state);
     } catch (error) {
       if (error.status === 409) { try { this.state = await this.api.request("session"); this.applyState(this.state, true); } catch {} }
@@ -1119,6 +1225,17 @@ class App {
     return null;
   }
   entryBlocked(px, py) {
+    if (this.riding) {
+      const p = this.state.progress;
+      const needsShades = !p.glasses && !p.ending && p.phase !== "night" && py < 24;
+      if (needsShades || !onSlope(this.state.world.deer.slope, this.nav, px, py)) {
+        if (performance.now() > (this.boundaryHint || 0)) {
+          this.flash(needsShades ? "进入小镇前请先戴上旧墨镜。" : "已到雪坡边缘，下鹿后可步行进镇。");
+          this.boundaryHint = performance.now()+2600;
+        }
+        return true;
+      }
+    }
     const t = this.thresholdAt(px, py);
     // 只有跳得比门槛高才能越过；在地面时它和墙一样过不去。
     if (t && this.jumpY < t.h - 0.06) return true;
@@ -1174,6 +1291,7 @@ class App {
     return [(-s * forward + c * right) / length, (c * forward + s * right) / length];
   }
   startJump() {
+    if (this.riding || this.deerPending) return;
     // 只有踩在地面上才能起跳，空中不能二段跳；过场、旋转木马和场景未加载时也不响应。
     if (!this.nav || this.transition || this.jumpY > 0 || this.jumpVel) return;
     if (this.state?.progress?.cutscene_at && !this.state?.progress?.ending) return;
@@ -1182,7 +1300,7 @@ class App {
     this.jumpVel = JUMP_SPEED;
   }
   updateMovement(dt) {
-    if (this.stairPending) return;
+    if (this.stairPending || this.deerPending) return;
     // 走路不跟网络请求绑在一起。公网往返要几百毫秒，若用 busy 卡住，人就会一顿一顿，甚至完全迈不开步。
     if (!this.nav || this.transition || (this.state?.progress?.cutscene_at && !this.state?.progress?.ending)) return;
     const locked = !!this.state?.world?.blocked;
@@ -1191,7 +1309,8 @@ class App {
     if (direction) {
       this.route = []; this.goal = null;
       const sprint = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
-      const speed = (sprint ? 5.4 : 3.2) * (this.state.progress.carrying ? .72 : 1);
+      const speed = this.riding ? this.state.world.deer.slope.speed
+        : (sprint ? 5.4 : 3.2) * (this.state.progress.carrying ? .72 : 1);
       let dx = direction[0] * speed * dt, dy = direction[1] * speed * dt;
       // 没戴墨镜时不能再往镇里走，但可以沿围栏走回公园。
       if (locked && dy < 0) {
@@ -1203,13 +1322,24 @@ class App {
       }
       moved = Math.abs(dx) + Math.abs(dy) > 1e-4 && this.tryStep(dx, dy);
       this.sprinting = sprint;
-    } else if (this.route.length && !locked) {
+    } else if (this.goal === "reindeer" && this.deer?.point &&
+               Math.hypot(this.deer.point[0]-this.position[0], this.deer.point[1]-this.position[1]) <= 1.7 &&
+               onSlope(this.state.world.deer.slope, this.nav, ...this.position)) {
+      this.route = [];
+      this.goal = null;
+      this.yaw = Math.atan2(this.position[0]-this.deer.point[0], this.deer.point[1]-this.position[1]);
+      this.avatar.rotation.y = this.yaw + Math.PI;
+    } else if (this.route.length && !locked && !this.riding) {
       const target = this.route[0];
       const d = Math.hypot(target[0] - this.position[0], target[1] - this.position[1]);
       if (d < .1) {
         this.route.shift();
         if (!this.route.length) {
-          if (this.goal) this.interact();
+          if (this.goal === "reindeer" && !this.candidates().some(row => row.obj.id === "reindeer")) {
+            this.guide("reindeer");
+            return;
+          }
+          if (this.goal && this.goal !== "reindeer") this.interact();
           this.goal = null;
         }
       } else {
@@ -1256,7 +1386,7 @@ class App {
       const moving = moved || this.route.length > 0;
       const airborne = this.jumpY > 0 || this.jumpVel !== 0;
       const jumping = rig?.actions.jump && (airborne || this.landingTime > 0);
-      this.playClip(this.character, jumping ? "jump" : moving ? (this.sprinting ? "run" : "walk") : "idle", jumping ? .065 : .16);
+      this.playClip(this.character, this.riding ? "idle" : jumping ? "jump" : moving ? (this.sprinting ? "run" : "walk") : "idle", jumping ? .065 : .16);
       if (rig) {
         if (jumping) {
           const jump = rig.actions.jump;
@@ -1293,7 +1423,7 @@ class App {
   sendMove(force=false) {
     const now = performance.now();
     if (!force && now - (this.lastMoveSent || 0) < 160) return;
-    const pos = [+this.position[0].toFixed(2), +this.position[1].toFixed(2)];
+    const pos = this.riding ? this.position.slice() : [+this.position[0].toFixed(2), +this.position[1].toFixed(2)];
     const sprint = !!this.sprinting;
     if (!force && this.lastSentPos && Math.hypot(pos[0] - this.lastSentPos[0], pos[1] - this.lastSentPos[1]) < 0.05 && this.lastSentSprint === sprint) return;
     this.lastMoveSent = now;
@@ -1345,9 +1475,9 @@ class App {
     this.state = state;
   }
   canSwitchView() {
-    return !!this.nav && this.currentMap !== "town" && !this.cinema;
+    return !!this.nav && (this.currentMap !== "town" || this.riding) && !this.cinema;
   }
-  firstPerson() { return this.canSwitchView() && this.prefs.indoorFirst; }
+  firstPerson() { return this.canSwitchView() && (this.riding ? !!this.rideFirst : this.prefs.indoorFirst); }
   syncViewButton() {
     const button = $("switch-view");
     button.hidden = !this.canSwitchView();
@@ -1355,7 +1485,8 @@ class App {
   }
   toggleView() {
     if (!this.canSwitchView() || !$("loading").hidden) return;
-    this.prefs.indoorFirst = !this.prefs.indoorFirst;
+    if (this.riding) this.rideFirst = !this.rideFirst;
+    else this.prefs.indoorFirst = !this.prefs.indoorFirst;
     this.savePrefs();
     this.syncViewButton();
   }
@@ -1402,10 +1533,10 @@ class App {
     if (!this.prefs.comfort || this.eyeFloor == null)
       this.eyeFloor = this.foot;
     else this.eyeFloor += (this.foot - this.eyeFloor) * -Math.expm1(-dt * 11);
-    const pivotY = this.eyeFloor + 1.55;
+    const pivotY = this.eyeFloor + (this.riding ? 1.68 : 1.55);
     if (first) {
       const [x,y] = this.position;
-      let eyeY = this.eyeFloor + this.jumpY + 1.38;
+      let eyeY = this.eyeFloor + this.jumpY + (this.riding ? 2.48 + Math.max(0, -this.deer.model.rotation.x)*.65 : 1.38);
       if (this.currentMap === "flower" && this.currentLevel === 0) {
         // 板底已经低到跟前（人正爬楼梯口）时不再下压视线，否则等于把眼睛按回一楼。
         for (const [x0,y0,x1,y1,bottom] of this.currentData.loftSlabs || []) {
@@ -1419,10 +1550,12 @@ class App {
       return;
     }
     const pivot = new THREE.Vector3(this.position[0], pivotY, -this.position[1]);
-    const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
+    // Keep the camera boom above the snow, then tilt the view up independently.
+    const boomPitch = Math.max(.04, this.pitch);
+    const cp = Math.cos(boomPitch), sp = Math.sin(boomPitch);
     const dir = new THREE.Vector3(Math.sin(this.yaw) * cp, sp, Math.cos(this.yaw) * cp);
     const shoulder = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).multiplyScalar(.45);
-    const target = pivot.clone().addScaledVector(dir, this.dist).add(shoulder);
+    const target = pivot.clone().addScaledVector(dir, this.dist + (this.riding ? 1.2 : 0)).add(shoulder);
     const next = switched || this.prefs.comfort ? target : this.camera.position.clone().lerp(target, Math.min(1, dt * 18));
     // Validate the smoothed position, including shoulder offset, against this frame's walls.
     const boom = next.sub(pivot);
@@ -1461,6 +1594,7 @@ class App {
     this.avatar.visible = clearance > (this.avatar.visible ? .34 : .52);
     const look = pivot.clone().addScaledVector(dir, -4).add(shoulder);
     this.camera.lookAt(look);
+    if (this.pitch < boomPitch) this.camera.rotateX(boomPitch-this.pitch);
   }
   rideCamera(dt, elapsed) {
     if (this.prefs.comfort) {
@@ -1536,6 +1670,8 @@ class App {
     if (this.transition || this.notebook) return;
     this.transition = true;
     try {
+      // 第一次翻开就算读过：服务端记下 diary_read，任务栏随之解锁（不等待，开书不被网络拖住）。
+      if (!this.state.progress.diary_read) this.action("interact", {target:"diary"});
       this.playSfx("paper");
       this.route = []; this.goal = null;
       document.exitPointerLock?.();
@@ -1769,6 +1905,11 @@ class App {
       $("book-root").hidden = true;
       document.body.classList.remove("book-on");
       this.fadeTo(0, 760);
+      // 首次读完练习本：合上书时提醒任务栏解锁了。
+      if (!this.diaryTipShown && this.state.progress.diary_read && !this.state.progress.stage_seen) {
+        this.diaryTipShown = true;
+        this.showSubtitle("task.unlock-tip", 4600);
+      }
     } finally { this.transition = false; }
   }
   disposeNotebook() {
@@ -2227,7 +2368,10 @@ class App {
   }
 
   guide(key) {
-    const obj = this.state.world.objects.find(o => o.id === key || (o.dest === key && o.kind === "door"));
+    if (this.riding) return this.flash("请先下鹿再使用步行导航。");
+    const obj = key === "reindeer" && this.deer?.point
+      ? {id:key, x:this.deer.point[0], y:this.deer.point[1]}
+      : this.state.world.objects.find(o => o.id === key || (o.dest === key && o.kind === "door"));
     if (!obj || !this.nav) return;
     const route = this.nav.route(this.position, [obj.x, obj.y]);
     if (!route) { this.flash("这里暂时走不到，先回到开阔处。"); return; }
@@ -2246,11 +2390,28 @@ class App {
       $("hold-progress").firstElementChild.style.width = Math.min(100, held / 2 * 100) + "%";
     }
     this.updateMovement(dt);
+    this.deer?.update(this, dt);
     this.updateCamera(dt);
     this.updateCast(dt);
     this.prompt();
-    if (this.winter.group.parent) this.renderer.toneMappingExposure = this.winter.update(
-      dt,this.camera,this.state.progress.phase,this.prefs.weather,this.renderScale,this.renderer.domElement.height);
+    const clock = this.dayClock;
+    if (clock.phase) {
+      const ending = this.state.progress.ending;
+      const transitioning = !!clock.transition;
+      clock.advance(time, this.prefs.weather === "slow" ? 240 : 80, ending);
+      if (this.lastMinute !== Math.floor(clock.hour*60) || transitioning !== !!clock.transition ||
+          this.skyPhase !== clock.period(ending)) {
+        const previous = this.skyPhase;
+        this.updateTimeLabel();
+        if (previous !== this.skyPhase) this.updateMusic();
+      }
+      if (this.winter.group.parent) {
+        this.renderer.toneMappingExposure = this.winter.update(
+          dt,this.camera,clock.hour,this.renderScale,this.renderer.domElement.height);
+        const night = this.winter.sky.u.night.value;
+        for (const {light, power} of this.streetLights) light.intensity = power*(1+night*1.6);
+      }
+    }
     this.renderer.render(this.scene, this.camera);
     if (!this.stairPending && !this.busy && this.state?.progress?.phase === "night" && (this.tickAt === undefined || time - this.tickAt > 1200)) {
       this.tickAt = time;
@@ -2308,6 +2469,8 @@ class App {
         else if (event.code === "ArrowRight") this.flipNotebook(1);
         return;
       }
+      if ($("choice-dialog").open || this.deerPending) return;
+      if (BIND_ORDER.some(id => id.startsWith("slot") && b[id] === event.code)) event.preventDefault();
       this.keys.add(event.code);
       if (event.repeat) return;
       if (event.code === b.view) this.toggleView();
@@ -2332,10 +2495,12 @@ class App {
       this.keys.delete(event.code);
       if (event.code === this.bindings().pickup) this.endHold();
     });
-    canvas.addEventListener("click", () => {
+    canvas.addEventListener("click", async () => {
       // 聊天框开着时不抢鼠标，不然光标消失就没法点面板上的关闭按钮。
       if ($("chat-box") && !$("chat-box").hidden) return;
-      if (document.pointerLockElement !== canvas && !this.busy) canvas.requestPointerLock?.();
+      if (document.pointerLockElement === canvas || this.busy || $("choice-dialog").open) return;
+      try { await canvas.requestPointerLock?.(); }
+      catch { this.flash("鼠标未锁定，可按住画面拖动视角。"); }
     });
     addEventListener("mousemove", event => {
       if (document.pointerLockElement === canvas) this.look(event.movementX, event.movementY);
@@ -2353,7 +2518,7 @@ class App {
       this.setLookPitch(drag.pitch + dy * .004 * this.lookScale("lookY"));
     });
     canvas.addEventListener("pointerup", event => {
-      if (drag && !drag.moved) {
+      if (drag && !drag.moved && !this.riding) {
         const rect = canvas.getBoundingClientRect();
         const pointer = new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2);
         this.raycaster.setFromCamera(pointer, this.camera);
@@ -2430,7 +2595,7 @@ class App {
   }
   setLookPitch(value) {
     if (this.firstPerson()) this.eyePitch = clamp(value, -1.4, 1.4);
-    else this.pitch = clamp(value, .04, 1.25);
+    else this.pitch = clamp(value, this.currentMap === "town" ? -1.36 : .04, 1.25);
   }
   togglePanel(id) {
     const panel = $(id);
@@ -2480,6 +2645,17 @@ class App {
     here.className = "here";
     here.textContent = "◈ " + (this.state?.world?.scenes?.[this.state.progress.scene]?.name || "");
     board.append(here);
+    if (this.state?.progress?.scene === "town") {
+      const deer = document.createElement("button");
+      deer.type = "button";
+      deer.textContent = this.riding ? "下鹿 · 恢复步行" : "→ 雪坡驯鹿";
+      deer.onclick = () => {
+        $("map-panel").hidden = true;
+        if (this.riding) this.deerAction("dismount");
+        else this.guide("reindeer");
+      };
+      board.append(deer);
+    }
     for (const obj of this.state?.world?.objects || []) {
       if (obj.kind !== "door") continue;
       const button = document.createElement("button");

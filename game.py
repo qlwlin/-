@@ -11,6 +11,9 @@ TOWN_START = (35.12, 39.0)
 WALKABLE_STEP = 1.8           # 路牙、积雪和台阶可以踩；更高的落差是房顶或山坡
 REACH = 1.9                   # 交互与拾取距离（米）
 SPEED_WALK, SPEED_RUN = 3.2, 5.4
+SLOPE = dict(west=-48, east=42, south=-39, north=50, minimum=1.25, speed=8.2)
+DEER_TRAIL = [[48, 30], [51, 32], [53, 29], [49, 27]]
+DEER_PACE = .65
 
 ITEMS = {
     "glasses": "旧墨镜", "socks": "袜子", "thread": "线团", "cotton": "棉花",
@@ -75,7 +78,7 @@ def point(key, label, x, y, kind="prop", **extra):
     return dict(id=key, label=label, x=x, y=y, kind=kind, **extra)
 
 
-def door(key, label, x, y, dest, spawn=None, ladder=False):
+def door(key, label, x, y, dest, spawn, ladder=False):
     return point(key, label, x, y, "door", dest=dest, spawn=spawn, ladder=ladder)
 
 
@@ -164,7 +167,7 @@ SCENES = {
         point("cookie_table", "摆圣诞点心", 4.70, 0.90, "table"),
         point("audience", "坐观众席", 0.00, -2.20, "bench"),
         point("poster", "读活动海报", -2.20, -4.50, "notice"),
-        door("out", "回到室外", 0.02, -5.20, "town", [-8.08, 2.9]),
+        door("out", "回到室外", 0.02, -5.20, "town", [-7.6, 1.9]),
     ]),
     "night_flower": room("night_flower", "夜潜 · 一楼花店", "flower", 0, True, [
         door("chimney_out", "爬回烟囱 · 离开", -6.64, 5.36, "town", [-30.9, -19.9], ladder=True),
@@ -193,7 +196,7 @@ NORA_TOWN_LABEL = {"square": "广场", "park": "公园", "flower": "花店"}
 def new_game(alias=""):
     return dict(schema=VERSION, story="puppet", alias=alias, scene="town",
                 position=list(TOWN_START), phase="morning", inventory={}, carrying=None,
-                glasses=False, picked=[], met_nora=False, stage_seen=False, clues=[], journal="", chat=[], ground=[],
+                glasses=False, picked=[], met_nora=False, stage_seen=False, diary_read=False, clues=[], journal="", chat=[], ground=[],
                 prepared=dict(puppets=False, backdrop=False, curtain=False, lights=False, cookies=False),
                 puppet_count=0, sew_step=0, light_repairs=0, bake_step=0, oven_at=None,
                 card_step=0, cover=None, card_placed=False, ending=False, cutscene_at=None,
@@ -350,6 +353,95 @@ def blocked(p):
     return False
 
 
+def on_slope(x, y):
+    if SLOPE["west"] < x < SLOPE["east"] and SLOPE["south"] < y < SLOPE["north"]:
+        return False
+    height = elevation_exact("town", 0, x, y)
+    return height is not None and height >= SLOPE["minimum"]
+
+
+def slope_path(start, end):
+    steps = max(1, math.ceil(math.dist(start, end) / .18))
+    previous = None
+    for i in range(steps + 1):
+        x, y = [a + (b-a)*i/steps for a, b in zip(start, end)]
+        if not on_slope(x, y):
+            return False
+        height = elevation_exact("town", 0, x, y)
+        if previous is not None and abs(height - previous) > WALKABLE_STEP:
+            return False
+        previous = height
+    return True
+
+
+def deer_trail(start, now, park_only=False):
+    # All legs, including the way back, must stay on clear snow.
+    trail = [list(start)]
+    for radius in (4, 2, 1):
+        for k in range(12):
+            angle = now + k * math.pi / 6
+            point = [start[0] + radius * math.cos(angle), start[1] + radius * math.sin(angle)]
+            if park_only and point[1] < 24:
+                continue
+            if slope_path(trail[-1], point) and slope_path(point, start):
+                trail.append(point)
+                if len(trail) == 4:
+                    return trail
+        if len(trail) > 1:
+            break
+    return trail
+
+
+def deer_state(p, now):
+    if p.get("riding"):
+        return dict(position=p["position"], slope=SLOPE)
+    trail = p.get("deer_trail", DEER_TRAIL)
+    elapsed = p.get("deer_stop", now) - p.get("deer_start", 0)
+    lengths = [math.dist(a, b) for a, b in zip(trail, trail[1:] + trail[:1])]
+    distance = max(0, elapsed) * DEER_PACE % (sum(lengths) or 1)
+    where = trail[0]
+    for i, length in enumerate(lengths):
+        if distance < length:
+            where = [a + (b-a)*distance/length for a,b in zip(trail[i], trail[(i+1) % len(trail)])]
+            break
+        distance -= length
+    return dict(position=where, trail=trail, elapsed=elapsed, pace=DEER_PACE,
+                stopped="deer_stop" in p, slope=SLOPE)
+
+
+def deer_action(p, action, now):
+    need(p["scene"] == "town", "驯鹿只在镇外雪坡活动。")
+    park_only = not p["glasses"] and p["phase"] != "night" and not p["ending"]
+    if action == "dismount":
+        need(p.get("riding"), "你已经在地面上了。")
+        p["riding"] = False
+        p["deer_start"] = now + 4
+        p["deer_trail"] = deer_trail(p["position"], now, park_only)
+        p.pop("deer_stop", None)
+        # Place the rider alongside the saddle, never inside a tree.
+        for k in range(24):
+            angle = k * math.pi / 6
+            radius = 1.45 if k < 12 else .85
+            spot = [p["position"][0]+radius*math.cos(angle), p["position"][1]+radius*math.sin(angle)]
+            if slope_path(p["position"], spot) and (not park_only or spot[1] >= 24):
+                p["position"] = spot
+                p["foot"] = elevation_exact("town", 0, *spot)
+                break
+        return
+    need(not p.get("riding"), "请先下鹿。")
+    deer = deer_state(p, now)["position"]
+    need(math.dist(p["position"], deer) <= 2.45, "再靠近一点，驯鹿正在雪坡上等你。")
+    need(slope_path(p["position"], deer), "请走到驯鹿身旁的雪坡上。")
+    if action == "pet_deer":
+        p.setdefault("deer_stop", now)
+        say(p, "驯鹿低下头蹭了蹭你的手，颈间的小铃轻轻响了一声。")
+        return
+    # 大件随骑手放到鹿鞍后，仍属于玩家，不占地上的放置点。
+    need(not park_only or deer[1] >= 24, "请先戴上旧墨镜。")
+    p["message"] = ""
+    p.update(riding=True, position=deer, foot=elevation_exact("town", 0, *deer), last_move=now)
+
+
 OBSTACLES = {
     "night_flower": [(-4.03, -1.23, -2.87, 1.33), (1.47, -2.08, 4.33, -1.02),
                      (-4.0, -3.01, 0.5, -2.43), (-0.23, 3.21, 4.53, 3.83),
@@ -452,6 +544,8 @@ def settle(p):
     position = p.get("position")
     if not scene or not isinstance(position, list) or len(position) != 2:
         return
+    if p.get("riding") and (p["scene"] != "town" or not on_slope(*position)):
+        p["riding"] = False
     if elevation(scene["map"], scene["level"], position[0], position[1]) is not None:
         return
     spot = nearest_stand(scene["map"], scene["level"], position[0], position[1])
@@ -510,6 +604,7 @@ def view(p):
                 objects=objects(p), goal=goal(p), items=ITEMS, phase=PHASES[p["phase"]],
                 guard=g, obstacles=OBSTACLES.get(p["scene"], []), blocked=blocked(p),
                 nora_scene=nora_scene(p),
+                deer=deer_state(p, time.time()) if p["scene"] == "town" else None,
                 sew_instruction=(["选袜子", "装纽扣当眼睛", "填棉花、加帽边和胡子"][p["sew_step"]]
                                  if p["puppet_count"] == 0 else ["选儿童模板与袜子", "缝眼睛并填棉花"][min(p["sew_step"], 1)]))
 
@@ -630,6 +725,11 @@ def act(p, data, ai=None, now=None):
         return
     need(bool(p["alias"]), "先取一个白天使用的化名。")
     scene = SCENES[p["scene"]]
+    if action in ("mount", "dismount", "pet_deer"):
+        deer_action(p, action, now)
+        return
+    if p.get("riding"):
+        need(action in ("move", "tick", "journal", "glasses"), "请先下鹿再互动。")
     if action == "move":
         need(not p["hiding"], "先离开藏身处。")
         pos = data.get("position")
@@ -643,18 +743,32 @@ def act(p, data, ai=None, now=None):
         need(isinstance(pos, list) and len(pos) == 2 and all(isinstance(v, (int, float)) and math.isfinite(v) for v in pos), "位置无效。")
         for x1, y1, x2, y2 in OBSTACLES.get(p["scene"], []):
             need(not (x1 <= pos[0] <= x2 and y1 <= pos[1] <= y2), "这里过不去。")
-        height = walkable(scene["map"], scene["level"], pos[0], pos[1], p.get("foot"))
+        riding = p.get("riding")
+        if riding:
+            need(math.dist(p["position"], pos) <= 12.2 and slope_path(p["position"], pos),
+                 "驯鹿只能在雪坡行走，到镇口请先下鹿。")
+            height = elevation_exact("town", 0, *pos)
+        else:
+            height = walkable(scene["map"], scene["level"], pos[0], pos[1], p.get("foot"))
         need(height is not None, "这边走不通。")
         if p.get("foot") is None:
             p["foot"] = height
         distance = math.dist(p["position"], pos)
         sprint = bool(data.get("sprint"))
         speed = (SPEED_RUN if sprint else SPEED_WALK) * (0.72 if p["carrying"] else 1.0)
+        if riding:
+            speed = SLOPE["speed"]
         # 公网延迟高时，客户端会先走再补报位置。放宽这一步的距离，避免慢链路被判“走太快”后把人弹回去。
         elapsed = now - p["last_move"] if p.get("last_move") else 1.0
         allowed = max(1.5, min(12.0, elapsed * speed * 2.0 + 1.0))
         need(distance <= allowed + .18, "走慢一点。")
         p["position"], p["foot"], p["last_move"] = pos, height, now
+        if p["scene"] == "town" and not riding:
+            distance_to_deer = math.dist(pos, deer_state(p, now)["position"])
+            if distance_to_deer <= 2.6:
+                p.setdefault("deer_stop", now)
+            elif distance_to_deer > 3.2 and "deer_stop" in p:
+                p["deer_start"] = p.get("deer_start", 0) + now - p.pop("deer_stop")
         if p["scene"].startswith("night_"):
             if distance > .1:
                 p["hold_at"] = None
@@ -755,7 +869,7 @@ def act(p, data, ai=None, now=None):
                 and obj["dest"] != "town" and not obj["dest"].startswith("night_"):
             need(False, "夜里商店关门了。走后院烟囱。")
         p["scene"] = obj["dest"]
-        p["position"] = list(TOWN_START) if obj["dest"] == "town" else obj.get("spawn") or [0, 0]
+        p["position"] = list(obj["spawn"])
         # 门口落点有时正好压在门框那一格上，挪到最近能站的地方。
         target = SCENES[p["scene"]]
         if elevation(target["map"], target["level"], p["position"][0], p["position"][1]) is None:
@@ -808,7 +922,11 @@ def act(p, data, ai=None, now=None):
     elif key == "diary":
         if "舞台草图 · 诺拉的练习本" not in p["clues"]:
             p["clues"].append("舞台草图 · 诺拉的练习本")
-        say(p, "彩图里：红布帘，纸板山和小屋，左右两处暖黄灯。一只歪歪的袜子木偶画在旁边。", "诺拉的练习本")
+        if not p.get("diary_read"):
+            p["diary_read"] = True
+            say(p, "本子里画满了舞台草图：袜子木偶、纸板山、两串灯、饼干，还有一张没写完的邀请卡。去社区中心，照着本子把它们一样样做出来吧。", "诺拉的练习本")
+        else:
+            say(p, "草图还摊在这一页。清单进了任务栏，做完一件就能勾掉一件。", "诺拉的练习本")
     elif key == "cardboard":
         need("cardboard" not in p["picked"], "纸箱已经拿走了。")
         carry(p, "cardboard")
