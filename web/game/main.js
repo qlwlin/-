@@ -1562,8 +1562,8 @@ class App {
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x16121d);
     const camera = new THREE.PerspectiveCamera(46, this.camera.aspect, .1, 30);
-    camera.position.set(0, 1.5, 2.62);
-    camera.lookAt(0, -.08, 0);
+    camera.position.set(0, 2.18, 2.35);
+    camera.lookAt(0, -.04, 0);
     scene.add(new THREE.AmbientLight(0xfff1d8, 1.15));
     const lamp = new THREE.PointLight(0xffd9a0, 26, 0, 2); lamp.position.set(1.2, 2.5, 1.9); scene.add(lamp);
     const cool = new THREE.PointLight(0x8fa2c8, 9, 0, 2); cool.position.set(-2.2, 1.4, -1.6); scene.add(cool);
@@ -1581,34 +1581,52 @@ class App {
 
     const book = new THREE.Group();
     scene.add(book);
-    const W = 1.5, H = 1.02, pageY = .034;
+    const W = 1.5, H = 1.02, pageY = .096;
+    // 封面换成薄盒，书有了看得见的壳厚；书脊垫在中间。
     const coverMat = new THREE.MeshStandardMaterial({color:0x6e3434, roughness:.85});
-    const coverGeo = new THREE.PlaneGeometry(W + .16, H + .14).rotateX(-Math.PI / 2);
-    const coverL = new THREE.Mesh(coverGeo, coverMat); coverL.position.set(-(W + .16) / 2, .014, 0);
-    const coverR = new THREE.Mesh(coverGeo, coverMat); coverR.position.set((W + .16) / 2, .014, 0);
-    const spine = new THREE.Mesh(new THREE.BoxGeometry(.12, .05, H + .14), coverMat); spine.position.y = .028;
+    const coverGeo = new THREE.BoxGeometry(W + .16, .035, H + .14);
+    const coverL = new THREE.Mesh(coverGeo, coverMat); coverL.position.set(-(W + .16) / 2, .018, 0);
+    const coverR = new THREE.Mesh(coverGeo, coverMat); coverR.position.set((W + .16) / 2, .018, 0);
+    const spine = new THREE.Mesh(new THREE.BoxGeometry(.14, .07, H + .14), coverMat); spine.position.y = .032;
     book.add(coverL, coverR, spine);
-    // 左页与右页同朝向几何平移到书脊左侧：U 从页面左端向书脊增长，文字不镜像。
-    const leftGeo = new THREE.PlaneGeometry(W, H).rotateX(-Math.PI / 2).translate(-W / 2, 0, 0);
-    const rightGeo = new THREE.PlaneGeometry(W, H).rotateX(-Math.PI / 2).translate(W / 2, 0, 0);
+    // 两侧的页堆：一摞略缩小的纸页错开叠起，露出参差的纸边——书的厚度感。
+    const stackW = W - .05, stackH = H - .04;
+    const stackGeoL = bendPage(new THREE.PlaneGeometry(stackW, stackH).rotateX(-Math.PI / 2).translate(-stackW / 2, 0, 0));
+    const stackGeoR = bendPage(new THREE.PlaneGeometry(stackW, stackH).rotateX(-Math.PI / 2).translate(stackW / 2, 0, 0));
+    for (let i = 0; i < 11; i++) {
+      for (const [geo, sx] of [[stackGeoL, -1], [stackGeoR, 1]]) {
+        const tone = .88 + Math.random() * .14;
+        const sheet = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({color:new THREE.Color(.95 * tone, .87 * tone, .72 * tone), roughness:1}));
+        sheet.position.set(sx * Math.random() * .015, .04 + i * .0052, sx * Math.random() * .013);
+        sheet.rotation.y = (Math.random() - .5) * .05;
+        book.add(sheet);
+      }
+    }
+    // 左右内容页带拱面；书脊相接处平贴、页缘翘起，中央自然出现一道凹沟。
+    const leftGeo = bendPage(new THREE.PlaneGeometry(W, H).rotateX(-Math.PI / 2).translate(-W / 2, 0, 0));
+    const rightGeo = bendPage(new THREE.PlaneGeometry(W, H).rotateX(-Math.PI / 2).translate(W / 2, 0, 0));
     const leftMat = new THREE.MeshStandardMaterial({roughness:.92});
     const rightMat = new THREE.MeshStandardMaterial({roughness:.92});
     const left = new THREE.Mesh(leftGeo, leftMat); left.position.y = pageY;
     const right = new THREE.Mesh(rightGeo, rightMat); right.position.y = pageY;
     book.add(left, right);
-    // 翻动页：正面贴当前右页，背面贴下一张左页；绕书脊旋转。
+    // 翻动页：正面贴当前右页，背面贴下一张左页；绕书脊旋转，抬升走过拱面。
     const flipFront = new THREE.Mesh(rightGeo, new THREE.MeshStandardMaterial({roughness:.92}));
-    const flipBack = new THREE.Mesh(new THREE.PlaneGeometry(W, H).rotateY(Math.PI).rotateX(-Math.PI / 2).translate(W / 2, 0, 0), new THREE.MeshStandardMaterial({roughness:.92}));
+    // 背面页反向拱：翻过去落地时刚好与左页的拱面同向贴合，不会钻到页面下面。
+    const flipBack = new THREE.Mesh(bendPage(new THREE.PlaneGeometry(W, H).rotateY(Math.PI).rotateX(-Math.PI / 2).translate(W / 2, 0, 0), -1), new THREE.MeshStandardMaterial({roughness:.92}));
+    flipBack.position.y = .004;
     const flip = new THREE.Group();
-    flip.position.y = pageY + .006;
+    flip.position.y = pageY + .007;
     flip.add(flipFront, flipBack);
     flip.visible = false;
     book.add(flip);
+    // 合书用的平几何：拱面左页翻向右侧时会与右页的拱面交叉，换成平页抬高盖上去。
+    const leftFlatGeo = new THREE.PlaneGeometry(W, H).rotateX(-Math.PI / 2).translate(-W / 2, 0, 0);
 
     const p = this.state.progress;
     const nb = this.notebook = {
       scene, camera, book, left, right, leftMat, rightMat, flip, snow,
-      coverL, pageY, spread:0, flipping:false, mouse:[0,0],
+      coverL, pageY, spread:0, flipping:false, mouse:[0,0], leftFlatGeo, extraGeos:[leftFlatGeo],
       flipFrontMat:flipFront.material, flipBackMat:flipBack.material, texCache:{}, popups:[],
       pages:{
         cover:{spread:0, side:0, done:true},
@@ -1638,7 +1656,7 @@ class App {
     for (const key of ["puppets","stage","lights","cookies","card","finale"]) {
       const meta = nb.pages[key];
       const pop = makePopup(key, meta.done);
-      pop.position.set(meta.side ? .8 : -.8, pageY + .008, .18);
+      pop.position.set(meta.side ? .8 : -.8, pageY + .017, .18);
       pop.userData.key = key;
       pop.visible = false;
       book.add(pop);
@@ -1689,7 +1707,7 @@ class App {
     const from = dir > 0 ? 0 : -Math.PI, to = dir > 0 ? -Math.PI : 0;
     await this.playTween(680, eased => {
       nb.flip.rotation.y = from + (to - from) * eased;
-      nb.flip.position.y = nb.pageY + Math.sin(Math.PI * eased) * .15;
+      nb.flip.position.y = nb.pageY + .007 + Math.sin(Math.PI * eased) * .22;
     });
     nb.spread = next;
     nb.leftMat.map = nb.tex(nb.spreads[next].left);
@@ -1736,12 +1754,14 @@ class App {
       this.playSfx("paper");
       for (const pop of nb.popups) pop.visible = false;
       $("book-caption").classList.remove("show");
-      // 合书：左页连封面绕书脊翻过去（都停在 π 以内，不会互相穿插），书身轻轻立起一点。
+      // 合书：左页换成平几何抬高翻过去，封面再盖在最上层；书身轻轻立起一点。
+      nb.left.geometry = nb.leftFlatGeo;
       await this.playTween(600, e => {
         const s = e * e * (3 - 2 * e);
         nb.left.rotation.y = -Math.PI * .95 * s;
-        nb.left.position.y = nb.pageY + s * .012;
+        nb.left.position.y = nb.pageY + .12 * s;
         nb.coverL.rotation.y = -Math.PI * .99 * s;
+        nb.coverL.position.y = .018 + .27 * s;
         nb.book.rotation.x = -.16 * s;
       });
       await this.fadeTo(1, 420);
@@ -1752,6 +1772,7 @@ class App {
     } finally { this.transition = false; }
   }
   disposeNotebook() {
+    (this.notebook.extraGeos || []).forEach(g => g.dispose());
     this.notebook.scene.traverse(node => {
       if (node.isMesh || node.isPoints) node.geometry.dispose();
       const mats = Array.isArray(node.material) ? node.material : node.material ? [node.material] : [];
@@ -2926,6 +2947,20 @@ function drawPopupTexture(key, done) {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
+}
+
+// 书页的自然拱面：书脊一侧平贴，向页缘渐渐翘起（三次曲线），立体书的页面从不平坦。
+function bendPage(geo, sign = 1) {
+  const pos = geo.attributes.position;
+  let span = 0;
+  for (let i = 0; i < pos.count; i++) span = Math.max(span, Math.abs(pos.getX(i)));
+  for (let i = 0; i < pos.count; i++) {
+    const t = Math.min(1, Math.abs(pos.getX(i)) / span);
+    pos.setZ(i, pos.getZ(i) + Math.pow(t, 3) * .11 * sign);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
 }
 
 // 立体纸片立牌：主画板底部带一条向后折的纸脚（真立体书的折翼做法），
