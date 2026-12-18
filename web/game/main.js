@@ -886,12 +886,41 @@ class App {
       row.textContent = locked === "task.locked" ? "先跟着指引走 · 到社区中心再说布置的事" : locked;
       list.append(row);
     } else {
+      // 所有任务的前置：诺拉还没聊过时，清单顶上先强调这一点。
+      if (!p.met_nora) {
+        const row = document.createElement("div");
+        row.className = "task-pre";
+        const pre = this.t("task.pre-nora");
+        row.textContent = pre === "task.pre-nora" ? "先找到诺拉聊一聊（右上角有她的位置）——还没聊过的话，每件事都做不了。" : pre;
+        list.append(row);
+      }
+      const inv = p.inventory || {};
+      const marks = ["socks","thread","buttons","cotton"].map(k => (inv[k] ? "✓" : "○") + this.t("item." + k));
       for (const [key, label] of modules) {
         const row = document.createElement("div");
         const text = this.t("task." + key);
         row.textContent = text === "task." + key ? label : text;
         row.className = p.prepared[key] ? "done" : "";
         list.append(row);
+        // 每项下面给出动态步骤：材料、接线与烤炉进度都读真实进度。
+        const hint = document.createElement("div");
+        hint.className = "task-hint";
+        let h = "";
+        if (key === "puppets") {
+          h = this.fill(this.t("task.hint.puppets"), {marks: marks.join(" "), n: p.puppet_count || 0});
+        } else if (key === "backdrop") {
+          h = this.fill(this.t("task.hint.backdrop"), {sketch: p.clues.includes("舞台草图 · 诺拉的练习本") ? "✓" : "○", box: p.carrying === "cardboard" ? "抱着纸箱" : (p.prepared.backdrop ? "" : "纸箱在面包房")});
+        } else if (key === "curtain") {
+          h = this.fill(this.t("task.hint.curtain"), {cloth: p.carrying === "cloth" ? "已抱着布卷" : "布卷要找花店的萝丝借"});
+        } else if (key === "lights") {
+          h = this.fill(this.t("task.hint.lights"), {r: p.light_repairs || 0, holding: p.carrying === "lights" ? "已抱着灯串" : "灯串在社区中心后台"});
+        } else if (key === "cookies") {
+          h = this.fill(this.t("task.hint.cookies"), {s: Math.min(p.bake_step || 0, 4)});
+        } else if (key === "card") {
+          h = this.t("task.hint.card");
+        }
+        if (h && !p.prepared[key]) hint.textContent = h;
+        if (hint.textContent) list.append(hint);
       }
       // 五件都做好之后，清单最后才出现「送贺卡」这一条。
       if (modules.every(([key]) => p.prepared[key]) || ["dusk","night"].includes(p.phase) || p.ending) {
