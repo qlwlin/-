@@ -1736,12 +1736,12 @@ class App {
       this.playSfx("paper");
       for (const pop of nb.popups) pop.visible = false;
       $("book-caption").classList.remove("show");
-      // 合书：左页连封面绕书脊翻过去，书身轻轻立起一点。
+      // 合书：左页连封面绕书脊翻过去（都停在 π 以内，不会互相穿插），书身轻轻立起一点。
       await this.playTween(600, e => {
         const s = e * e * (3 - 2 * e);
-        nb.left.rotation.y = -Math.PI * .96 * s;
+        nb.left.rotation.y = -Math.PI * .95 * s;
         nb.left.position.y = nb.pageY + s * .012;
-        nb.coverL.rotation.y = -Math.PI * 1.02 * s;
+        nb.coverL.rotation.y = -Math.PI * .99 * s;
         nb.book.rotation.x = -.16 * s;
       });
       await this.fadeTo(1, 420);
@@ -2622,107 +2622,214 @@ function writeText(ctx, text, x, y, size, color, align = "left") {
   String(text).split("\n").forEach((line, i) => ctx.fillText(line, x, y + i * size * 1.55));
 }
 
-function penPath(ctx, pts, color = "#2b3a55", lw = 3.2, close = false) {
-  ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.lineCap = "round"; ctx.lineJoin = "round";
-  ctx.beginPath();
-  pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
-  if (close) ctx.closePath();
-  ctx.stroke();
+const INK = "#3a4a6b", PENCIL = "#8a8578";
+// 儿童蜡笔色卡：高饱和、微微不匀。轮廓用深蜡笔红棕，线稿仍用铅笔灰。
+const CRAYON = {red:"#e2453a", orange:"#f28c2a", yellow:"#f7c948", green:"#5aa64c", blue:"#4a90d9", pink:"#ef8fb0", purple:"#8e6fc1", brown:"#9c6b3c", white:"#fdf6e8", sky:"#bfe3f2"};
+const CRAYON_LINE = "#c04a30";
+
+// 蜡笔笔触：路径碎化加抖动（歪扭手绘线），先铺一层宽而透的底（蜡质扩散），再压一条窄的重线（重压痕）。
+function crayonStroke(ctx, pts, color, w = 5) {
+  const dense = [];
+  pts.forEach(([x, y], i) => {
+    if (!i) { dense.push([x, y]); return; }
+    const [px, py] = pts[i - 1];
+    const n = Math.max(1, Math.round(Math.hypot(x - px, y - py) / 16));
+    for (let k = 1; k <= n; k++)
+      dense.push([px + (x - px) * k / n + (Math.random() * 3.2 - 1.6), py + (y - py) * k / n + (Math.random() * 3.2 - 1.6)]);
+  });
+  ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = color;
+  for (const [alpha, lw] of [[.34, w * 2.1], [.88, w]]) {
+    ctx.globalAlpha = alpha; ctx.lineWidth = lw;
+    ctx.beginPath();
+    dense.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
 }
 
-function fillPath(ctx, pts, color) {
-  ctx.fillStyle = color; ctx.beginPath();
-  pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
-  ctx.closePath(); ctx.fill();
+// 蜡笔填色：向外放大偏移（涂出轮廓线外），两层半透明叠出不匀的蜡感。
+function crayonFill(ctx, pts, color, grow = 1.06) {
+  const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+  const cy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+  const grown = pts.map(([x, y]) => [cx + (x - cx) * grow + (Math.random() * 7 - 3.5), cy + (y - cy) * grow + (Math.random() * 7 - 3.5)]);
+  ctx.fillStyle = color;
+  for (const alpha of [.5, .48]) {
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    grown.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
 }
 
-const INK = "#2b3a55", PENCIL = "#8a8578", CRAYON = {red:"#c94f43", brown:"#a4713f", gold:"#d9a441", green:"#5f8a52", blue:"#5a7aa8", white:"#f6f0df"};
+// 蜡笔斜涂排线：填充区内不匀的来回涂抹。
+function scribbleShade(ctx, x0, y0, x1, y1, color) {
+  ctx.save();
+  ctx.globalAlpha = .22; ctx.strokeStyle = color; ctx.lineWidth = 3.4; ctx.lineCap = "round";
+  for (let x = x0; x < x1; x += 8 + Math.random() * 7) {
+    ctx.beginPath();
+    ctx.moveTo(x + Math.random() * 4, y0 + Math.random() * 10);
+    ctx.lineTo(x - 4 + Math.random() * 9, y1 - Math.random() * 10);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
 
-// 一只袜子木偶：袜身、条纹、纽扣眼、缝嘴。done 上蜡笔色，否则铅笔线稿。
+function crayonCircle(ctx, cx, cy, r, color, fill, lw = 4.5) {
+  const pts = [];
+  const start = Math.random() * 6.28;
+  for (let a = 0; a <= 6.6; a += .42) pts.push([cx + Math.cos(a + start) * r, cy + Math.sin(a + start) * r]);
+  if (fill) crayonFill(ctx, pts.slice(0, 16), color, 1.05);
+  crayonStroke(ctx, pts, color, lw);
+}
+
+// 小孩画的太阳：亮黄圆 + 放射线，永远画在角落。
+function crayonSun(ctx, cx, cy, r = 34) {
+  crayonCircle(ctx, cx, cy, r, CRAYON.yellow, true);
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4 + Math.random() * .2;
+    crayonStroke(ctx, [[cx + Math.cos(a) * (r + 6), cy + Math.sin(a) * (r + 6)], [cx + Math.cos(a) * (r + 22), cy + Math.sin(a) * (r + 22)]], CRAYON.orange, 4);
+  }
+}
+
+function crayonCloud(ctx, cx, cy, s = 1) {
+  const puff = (dx, dy, r) => crayonCircle(ctx, cx + dx * s, cy + dy * s, r * s, CRAYON.blue, false, 3.6);
+  puff(-26, 4, 16); puff(0, -8, 20); puff(26, 4, 16);
+}
+
+function crayonHeart(ctx, cx, cy, s = 1, color = CRAYON.pink) {
+  const pts = [];
+  for (let a = 0; a <= 6.4; a += .45) {
+    const r = s * (2.2 - 2 * Math.cos(a) * Math.cos(a));
+    pts.push([cx + Math.sin(a) * r * 10, cy - Math.cos(a) * r * 10 - s * 8]);
+  }
+  crayonFill(ctx, pts, color, 1.1);
+  crayonStroke(ctx, pts, color, 3);
+}
+
+function crayonStar(ctx, cx, cy, r = 14, color = CRAYON.yellow, fill = true) {
+  const pts = [];
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + i * Math.PI / 5;
+    const rr = i % 2 ? r * .45 : r;
+    pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]);
+  }
+  if (fill) crayonFill(ctx, pts, color, 1.12);
+  crayonStroke(ctx, pts, color, 3.4);
+}
+
+// 页边角的小涂鸦：螺旋蜗牛线、波浪、小草。
+function crayonMarginDoodles(ctx, w, h, side) {
+  const mx = side ? w - 26 : 40;
+  for (let i = 0; i < 3; i++) {
+    const cx = mx + (Math.random() * 14 - 7), cy = 210 + i * 116 + Math.random() * 30;
+    const pts = [];
+    for (let a = 0; a < 9; a += .3) pts.push([cx + Math.cos(a) * a * 1.9, cy + Math.sin(a) * a * 1.9]);
+    crayonStroke(ctx, pts, [CRAYON.purple, CRAYON.green, CRAYON.orange][i], 2.8);
+  }
+}
+
+// 一只袜子木偶：蜡笔描边、涂出线的条纹、圆点眼、大弧笑、腮红、连指圆手。done 上蜡笔色，否则铅笔线稿。
 function sockPuppet(ctx, cx, cy, scale, done, tilt = 0) {
   ctx.save(); ctx.translate(cx, cy); ctx.rotate(tilt); ctx.scale(scale, scale);
   const body = [[-52,-90],[30,-96],[58,-40],[62,20],[44,78],[-8,86],[-50,66],[-64,10],[-58,-40]];
-  if (done) fillPath(ctx, body, CRAYON.red);
-  penPath(ctx, body, done ? "#8c3232" : PENCIL, 3.4, true);
-  if (done) { ctx.strokeStyle = CRAYON.white; ctx.lineWidth = 7;
+  const line = done ? CRAYON_LINE : PENCIL;
+  if (done) {
+    crayonFill(ctx, body, CRAYON.red, 1.07);
+    scribbleShade(ctx, -50, -70, 55, 60, "#b23830");
+    // 涂出轮廓的白条纹
+    ctx.save(); ctx.globalAlpha = .85; ctx.strokeStyle = CRAYON.white; ctx.lineWidth = 9; ctx.lineCap = "round";
     ctx.beginPath(); ctx.moveTo(-56, -30); ctx.quadraticCurveTo(0, -12, 58, -34); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(-50, 22); ctx.quadraticCurveTo(0, 36, 50, 16); ctx.stroke(); }
-  // 头顶绒球、纽扣眼、缝嘴
-  if (done) { ctx.fillStyle = CRAYON.white; ctx.beginPath(); ctx.arc(-6, -104, 14, 0, 7); ctx.fill(); }
-  penPath(ctx, [[-20,-104],[-8,-104]], done ? "#8c3232" : PENCIL, 3);
-  ctx.fillStyle = done ? "#2c2418" : PENCIL;
-  ctx.beginPath(); ctx.arc(-26, -62, 7, 0, 7); ctx.fill();
-  ctx.beginPath(); ctx.arc(14, -62, 7, 0, 7); ctx.fill();
-  penPath(ctx, [[-18,-38],[0,-30],[18,-40]], done ? "#8c3232" : PENCIL, 3);
+    ctx.beginPath(); ctx.moveTo(-50, 22); ctx.quadraticCurveTo(0, 36, 50, 16); ctx.stroke();
+    ctx.restore();
+  }
+  crayonStroke(ctx, [...body, body[0]], line, 4.4);
+  if (done) { crayonCircle(ctx, -6, -104, 13, CRAYON.white, true, 3.4); }
+  else crayonStroke(ctx, [[-20,-104],[-8,-104]], PENCIL, 3);
+  // 圆点眼 + 大弧笑 + 腮红
+  ctx.fillStyle = done ? "#33261c" : PENCIL;
+  ctx.beginPath(); ctx.arc(-24, -60, 7.5, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(16, -60, 7.5, 0, 7); ctx.fill();
+  crayonStroke(ctx, [[-22, -40], [-4, -26], [18, -38]], line, 4);
+  if (done) { ctx.globalAlpha = .55; ctx.fillStyle = CRAYON.pink;
+    ctx.beginPath(); ctx.arc(-40, -44, 8, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(32, -44, 8, 0, 7); ctx.fill(); ctx.globalAlpha = 1; }
+  // 连指圆手
+  crayonCircle(ctx, -70, 26, 10, done ? CRAYON.orange : PENCIL, done, 3.4);
+  crayonCircle(ctx, 68, 30, 10, done ? CRAYON.orange : PENCIL, done, 3.4);
   ctx.restore();
 }
 
 function drawDoodle(ctx, key, done) {
-  const line = done ? "#8c3232" : PENCIL;
+  // 蜡笔画的主角画得夸张地大，其余一切小小的。
+  const line = done ? CRAYON_LINE : PENCIL;
   if (key === "puppets") {
-    sockPuppet(ctx, 384, 330, 1.1, done);
-    if (done) { ctx.fillStyle = INK; ctx.font = "30px " + HAND; ctx.fillText("×3", 500, 396); }
+    sockPuppet(ctx, 360, 340, 1.5, done);
+    crayonStar(ctx, 560, 258, 16, done ? CRAYON.yellow : PENCIL);
+    if (done) { ctx.fillStyle = INK; ctx.font = "bold 40px " + HAND; ctx.fillText("×3", 540, 396); }
   } else if (key === "stage") {
-    // 纸板小山 + 小屋，两侧波浪帘
-    if (done) fillPath(ctx, [[150,452],[268,318],[388,452]], CRAYON.brown);
-    penPath(ctx, [[150,452],[268,318],[388,452]], line, 3.6, true);
-    if (done) fillPath(ctx, [[400,452],[400,362],[472,326],[546,362],[546,452]], CRAYON.gold);
-    penPath(ctx, [[400,452],[400,362],[472,326],[546,362],[546,452]], line, 3.6, true);
-    penPath(ctx, [[442,452],[442,394],[506,394],[506,452]], line, 3);
+    // 纸板山画得特别大，小屋小小的（小孩的比例感）
+    if (done) { crayonFill(ctx, [[96,468],[268,266],[440,468]], CRAYON.green, 1.05); scribbleShade(ctx, 150, 380, 380, 460, "#4c8f42"); }
+    crayonStroke(ctx, [[96,468],[268,266],[440,468], [96,468]], line, 5);
+    if (done) { crayonFill(ctx, [[430,468],[430,368],[502,330],[576,368],[576,468]], CRAYON.orange, 1.05); }
+    crayonStroke(ctx, [[430,468],[430,368],[502,330],[576,368],[576,468],[430,468]], line, 4.4);
+    crayonStroke(ctx, [[466,468],[466,408],[528,408],[528,468]], line, 3.4);
     for (const s of [-1, 1]) {
-      const x0 = s < 0 ? 96 : 656;
-      if (done) fillPath(ctx, [[x0,300],[x0 + s * 46,300],[x0 + s * 30,470],[x0,470]], CRAYON.red);
-      penPath(ctx, [[x0,300],[x0 + s * 46,300],[x0 + s * 30,470],[x0,470]], line, 3.2, true);
+      const x0 = s < 0 ? 60 : 640;
+      if (done) crayonFill(ctx, [[x0,290],[x0 + s * 48,290],[x0 + s * 30,478],[x0,478]], CRAYON.red, 1.04);
+      crayonStroke(ctx, [[x0,290],[x0 + s * 48,290],[x0 + s * 30,478],[x0,478],[x0,290]], line, 4);
     }
   } else if (key === "lights") {
-    // 一串垂弧灯泡
-    penPath(ctx, [[150,300],[260,360],[384,308],[508,364],[618,300]], line, 3.4);
-    [190, 300, 384, 470, 580].forEach((x, i) => {
-      const y = [318, 368, 320, 372, 314][i];
-      if (done) { ctx.fillStyle = i % 2 ? CRAYON.gold : CRAYON.red; ctx.beginPath(); ctx.arc(x, y + 20, 17, 0, 7); ctx.fill(); }
-      penPath(ctx, [[x - 12, y], [x + 12, y], [x + 12, y + 8], [x - 12, y + 8]], line, 2.6, true);
-      ctx.beginPath(); ctx.arc(x, y + 28, 13, 0, Math.PI * 2); ctx.stroke();
+    // 一串垂弧灯泡：灯泡画得又大又圆
+    crayonStroke(ctx, [[110,286],[250,356],[384,296],[518,360],[658,286]], line, 4.4);
+    const bulbs = [[150,312],[286,368],[384,312],[492,372],[624,306]];
+    bulbs.forEach(([x, y], i) => {
+      const color = [CRAYON.yellow, CRAYON.red, CRAYON.green, CRAYON.blue, CRAYON.pink][i];
+      crayonStroke(ctx, [[x - 14, y - 6], [x + 14, y - 6], [x + 14, y + 4], [x - 14, y + 4], [x - 14, y - 6]], line, 3.2);
+      crayonCircle(ctx, x, y + 28, 24, color, done, 4.4);
+      if (done) { ctx.globalAlpha = .5; ctx.fillStyle = CRAYON.white;
+        ctx.beginPath(); ctx.arc(x - 8, y + 20, 6, 0, 7); ctx.fill(); ctx.globalAlpha = 1; }
     });
-    if (done) { ctx.fillStyle = CRAYON.gold; [190, 300, 384, 470, 580].forEach((x, i) => {
-      const y = [318, 368, 320, 372, 314][i]; ctx.beginPath(); ctx.arc(x, y + 28, 9, 0, 7); ctx.fill(); }); }
   } else if (key === "cookies") {
-    if (done) { ctx.fillStyle = CRAYON.white; ctx.beginPath(); ctx.ellipse(384, 430, 170, 46, 0, 0, 7); ctx.fill(); }
-    penPath(ctx, [[214,430],[240,388],[528,388],[554,430],[528,468],[240,468]], line, 3.4, true);
-    [[330,392],[410,372],[470,404]].forEach(([x, y], i) => {
-      if (done) { ctx.fillStyle = CRAYON.brown; ctx.beginPath(); ctx.arc(x, y, 30, 0, 7); ctx.fill(); }
-      ctx.beginPath(); ctx.arc(x, y, 30, 0, 7); penPath(ctx, [], line, 3.2, false); ctx.stroke();
+    if (done) { crayonFill(ctx, [[196,442],[232,388],[536,388],[572,442],[536,486],[232,486]], CRAYON.sky, 1.04); }
+    crayonStroke(ctx, [[196,442],[232,388],[536,388],[572,442],[536,486],[232,486],[196,442]], line, 4.4);
+    [[318,398],[414,372],[478,416]].forEach(([x, y], i) => {
+      crayonCircle(ctx, x, y, 40, done ? CRAYON.brown : PENCIL, done, 4.6);
       ctx.fillStyle = done ? "#5c3a1e" : PENCIL;
-      [[-8,-6],[9,2],[-2,10]].forEach(([dx, dy]) => { ctx.beginPath(); ctx.arc(x + dx, y + dy, 4, 0, 7); ctx.fill(); });
+      [[-10,-8],[12,2],[-2,14],[8,-14]].forEach(([dx, dy]) => { ctx.beginPath(); ctx.arc(x + dx, y + dy, 5, 0, 7); ctx.fill(); });
+      // 最大的那块缺了一口
+      if (i === 0) crayonStroke(ctx, [[x + 22, y - 30], [x + 34, y - 16], [x + 30, y - 2]], done ? CRAYON.sky : PENCIL, 5);
     });
   } else if (key === "card") {
-    if (done) fillPath(ctx, [[268,318],[500,318],[500,452],[268,452]], CRAYON.white);
-    penPath(ctx, [[268,318],[500,318],[500,452],[268,452]], line, 3.6, true);
-    penPath(ctx, [[268,318],[384,404],[500,318]], line, 3.2);
-    ctx.fillStyle = done ? CRAYON.red : PENCIL;
-    ctx.beginPath();
-    ctx.moveTo(384, 442); ctx.bezierCurveTo(352, 414, 360, 386, 384, 396); ctx.bezierCurveTo(408, 386, 416, 414, 384, 442); ctx.fill();
+    if (done) crayonFill(ctx, [[250,300],[518,300],[518,470],[250,470]], CRAYON.white, 1.03);
+    crayonStroke(ctx, [[250,300],[518,300],[518,470],[250,470],[250,300]], line, 4.6);
+    crayonStroke(ctx, [[250,300],[384,420],[518,300]], line, 4);
+    crayonHeart(ctx, 384, 468, 1.5, done ? CRAYON.red : PENCIL);
+    crayonHeart(ctx, 300, 350, .7, done ? CRAYON.pink : PENCIL);
+    crayonHeart(ctx, 470, 340, .55, done ? CRAYON.purple : PENCIL);
   } else if (key === "end") {
-    // 省略号与一颗手绘星
-    ctx.fillStyle = done ? CRAYON.gold : PENCIL;
-    ctx.beginPath();
-    for (let i = 0; i < 5; i++) {
-      const a = -Math.PI / 2 + i * Math.PI * 2 / 5;
-      const r = i % 2 ? 14 : 34;
-      ctx[i ? "lineTo" : "moveTo"](384 + Math.cos(a) * r, 336 + Math.sin(a) * r);
+    // 一颗大星星和彩虹弧
+    crayonStar(ctx, 384, 330, 52, done ? CRAYON.yellow : PENCIL);
+    if (done) {
+      const arcs = [CRAYON.red, CRAYON.orange, CRAYON.yellow, CRAYON.green, CRAYON.blue, CRAYON.purple];
+      arcs.forEach((c, i) => crayonStroke(ctx, [[190, 470 - i * 13], [286, 400 - i * 13], [384, 388 - i * 13], [482, 400 - i * 13], [578, 470 - i * 13]], c, 6));
+    } else {
+      crayonStroke(ctx, [[190, 470], [286, 400], [384, 388], [482, 400], [578, 470]], PENCIL, 4);
     }
-    ctx.closePath(); ctx.fill();
-    if (done) { ctx.fillStyle = CRAYON.red; [[300,410],[384,432],[468,410]].forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); ctx.fill(); }); }
   } else if (key === "finale") {
-    // 小舞台全景：拉开的帘、三个木偶、聚光
-    if (done) fillPath(ctx, [[180,470],[180,286],[588,286],[588,470]], CRAYON.blue);
-    penPath(ctx, [[180,470],[180,286],[588,286],[588,470]], line, 3.8, true);
-    for (const [x0, x1] of [[180, 296], [472, 588]]) {
-      if (done) fillPath(ctx, [[x0,286],[x1,286],[x1 - 26,470],[x0 + 26,470]], CRAYON.red);
-      penPath(ctx, [[x0,286],[x1,286],[x1 - 26,470],[x0 + 26,470]], line, 3);
+    // 小舞台全景：拉开的帘、三个木偶、灯、撒花
+    if (done) crayonFill(ctx, [[168,478],[168,270],[588,270],[588,478]], CRAYON.sky, 1.03);
+    crayonStroke(ctx, [[168,478],[168,270],[588,270],[588,478],[168,478]], line, 5);
+    for (const [x0, x1] of [[168, 306], [450, 588]]) {
+      if (done) crayonFill(ctx, [[x0,270],[x1,270],[x1 - 30,478],[x0 + 30,478]], CRAYON.red, 1.03);
+      crayonStroke(ctx, [[x0,270],[x1,270],[x1 - 30,478],[x0 + 30,478]], line, 4);
     }
-    [[300, .8], [384, 1], [468, .8]].forEach(([x, s]) => sockPuppet(ctx, x, 430 - s * 20, s * .62, done, (x - 384) * .0016));
-    if (done) { ctx.fillStyle = CRAYON.gold;
-      [[232,262],[384,236],[536,262]].forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x, y, 12, 0, 7); ctx.fill(); }); }
+    [[302, .72], [384, .9], [468, .72]].forEach(([x, s]) => sockPuppet(ctx, x, 428 - s * 22, s, done, (x - 384) * .0016));
+    if (done) {
+      [[214,240],[384,206],[556,240]].forEach(([x, y]) => crayonCircle(ctx, x, y, 16, CRAYON.yellow, true, 4));
+      [[250,486],[340,500],[430,492],[520,500]].forEach(([x, y], i) =>
+        crayonHeart(ctx, x, y, .5, [CRAYON.pink, CRAYON.purple, CRAYON.red, CRAYON.orange][i]));
+    }
   }
 }
 
@@ -2737,9 +2844,17 @@ function drawPageTexture(key, done, side, lang) {
   shadow.addColorStop(0, "rgba(60,40,20,.34)"); shadow.addColorStop(1, "rgba(60,40,20,0)");
   ctx.fillStyle = shadow; ctx.fillRect(0, 0, canvas.width, canvas.height);
   const title = T("book." + key + ".title"), body = T("book." + key + ".body");
-  writeText(ctx, title, 58, 44, 40, done ? "#7c2d24" : "#5c5850");
+  writeText(ctx, title, 58, 44, 40, done ? "#a03325" : "#5c5850");
   writeText(ctx, body, 58, 130, 27, INK);
   drawDoodle(ctx, key, done);
+  // 小孩的页边装饰：角落大太阳、云、散落的心和星、蜗牛线圈
+  const sunX = side ? 660 : 108;
+  crayonSun(ctx, sunX, 252, 30);
+  crayonCloud(ctx, side ? 150 : 620, 240, .9);
+  crayonHeart(ctx, side ? 700 : 68, 470, .55, done ? CRAYON.pink : PENCIL);
+  crayonStar(ctx, side ? 646 : 122, 508, 12, done ? CRAYON.orange : PENCIL);
+  crayonStar(ctx, side ? 60 : 708, 300, 9, done ? CRAYON.blue : PENCIL);
+  crayonMarginDoodles(ctx, canvas.width, canvas.height, side);
   if (!done) writeText(ctx, T("book.todo"), 706, 512, 22, PENCIL, "right");
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -2747,88 +2862,87 @@ function drawPageTexture(key, done, side, lang) {
   return texture;
 }
 
-// 立牌纸卡底：米白圆角纸片加边缘做旧，形象画在纸卡上。
+// 立牌纸卡底：白纸卡 + 歪扭的蜡笔边框，像从图画本上剪下来的一张画。
 function popupCard(ctx, w, h) {
-  const r = 14;
-  ctx.fillStyle = "#f4ecd8";
+  ctx.fillStyle = "#fbf4e0";
   ctx.beginPath();
-  ctx.moveTo(r, 4); ctx.lineTo(w - r, 4); ctx.quadraticCurveTo(w - 4, 4, w - 4, r);
-  ctx.lineTo(w - 4, h - r); ctx.quadraticCurveTo(w - 4, h - 4, w - r, h - 4);
-  ctx.lineTo(r, h - 4); ctx.quadraticCurveTo(4, h - 4, 4, h - r);
-  ctx.lineTo(4, r); ctx.quadraticCurveTo(4, 4, r, 4);
-  ctx.fill();
-  ctx.strokeStyle = "rgba(120,90,50,.4)"; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.moveTo(6, 6); ctx.lineTo(w - 6, 6); ctx.lineTo(w - 6, h - 6); ctx.lineTo(6, h - 6);
+  ctx.closePath(); ctx.fill();
+  const frame = [[10, 10], [w - 12, 8], [w - 8, h - 14], [12, h - 8], [10, 10]];
+  crayonStroke(ctx, frame, CRAYON.orange, 4.5);
 }
 
-// 立牌画：每页一个放大主角，完成度决定彩色或线稿。
+// 立牌画：每页一个放大主角，蜡笔风与页面涂鸦同一套笔触；完成度决定彩色或线稿。
 function drawPopupTexture(key, done) {
   const canvas = document.createElement("canvas");
   canvas.width = 256; canvas.height = 224;
   const ctx = canvas.getContext("2d");
   popupCard(ctx, canvas.width, canvas.height);
-  const line = done ? "#8c3232" : PENCIL;
-  ctx.lineCap = "round"; ctx.lineJoin = "round";
-  if (key === "puppets") sockPuppet(ctx, 128, 118, 1.05, done);
-  else if (key === "stage") {
+  const line = done ? CRAYON_LINE : PENCIL;
+  if (key === "puppets") {
+    sockPuppet(ctx, 122, 122, .95, done);
+    crayonStar(ctx, 200, 52, 12, done ? CRAYON.yellow : PENCIL);
+    crayonHeart(ctx, 52, 178, .5, done ? CRAYON.pink : PENCIL);
+  } else if (key === "stage") {
+    if (done) crayonFill(ctx, [[58,198],[118,96],[180,198]], CRAYON.green, 1.05);
+    crayonStroke(ctx, [[58,198],[118,96],[180,198],[58,198]], line, 4.4);
+    if (done) crayonFill(ctx, [[168,198],[168,140],[200,120],[200,198]], CRAYON.orange, 1.05);
+    crayonStroke(ctx, [[168,198],[168,140],[200,120],[200,198],[168,198]], line, 3.6);
     for (const s of [-1, 1]) {
-      const x0 = 128 + s * 66;
-      if (done) fillPath(ctx, [[x0,36],[x0 + s * 52,36],[x0 + s * 36,196],[x0,196]], CRAYON.red);
-      penPath(ctx, [[x0,36],[x0 + s * 52,36],[x0 + s * 36,196],[x0,196]], line, 3.4, true);
+      const x0 = 128 + s * 84;
+      if (done) crayonFill(ctx, [[x0,44],[x0 + s * 34,44],[x0 + s * 22,198],[x0,198]], CRAYON.red, 1.04);
+      crayonStroke(ctx, [[x0,44],[x0 + s * 34,44],[x0 + s * 22,198],[x0,198],[x0,44]], line, 3.8);
     }
-    if (done) fillPath(ctx, [[92,196],[128,120],[168,196]], CRAYON.brown);
-    penPath(ctx, [[92,196],[128,120],[168,196]], line, 3.4, true);
-    penPath(ctx, [[176,196],[176,150],[208,132],[208,196]], line, 3);
   } else if (key === "lights") {
-    penPath(ctx, [[40,60],[128,110],[216,60]], line, 4);
-    [[60,92],[128,116],[196,92]].forEach(([x, y], i) => {
-      if (done) { ctx.fillStyle = i % 2 ? CRAYON.gold : CRAYON.red; ctx.beginPath(); ctx.arc(x, y + 26, 24, 0, 7); ctx.fill(); }
-      ctx.beginPath(); ctx.arc(x, y + 26, 24, 0, 7); penPath(ctx, [], line, 3.4, false); ctx.stroke();
-      penPath(ctx, [[x - 10, y + 8], [x + 10, y + 8]], line, 3);
+    crayonStroke(ctx, [[40,52],[128,102],[216,52]], line, 4);
+    [[64,86],[128,110],[192,86]].forEach(([x, y], i) => {
+      const color = [CRAYON.yellow, CRAYON.red, CRAYON.green][i];
+      crayonStroke(ctx, [[x - 11, y - 4], [x + 11, y - 4], [x + 11, y + 6], [x - 11, y + 6], [x - 11, y - 4]], line, 3);
+      crayonCircle(ctx, x, y + 26, 20, color, done, 4);
     });
   } else if (key === "cookies") {
-    if (done) { ctx.fillStyle = CRAYON.white; ctx.beginPath(); ctx.ellipse(128, 190, 96, 28, 0, 0, 7); ctx.fill(); }
-    penPath(ctx, [[32,190],[52,156],[204,156],[224,190],[204,218],[52,218]], line, 3.6, true);
-    [[86,136],[146,108],[186,148]].forEach(([x, y]) => {
-      if (done) { ctx.fillStyle = CRAYON.brown; ctx.beginPath(); ctx.arc(x, y, 26, 0, 7); ctx.fill(); }
-      ctx.beginPath(); ctx.arc(x, y, 26, 0, 7); ctx.strokeStyle = line; ctx.lineWidth = 3.4; ctx.stroke();
+    if (done) crayonFill(ctx, [[36,192],[58,160],[198,160],[220,192],[198,216],[58,216]], CRAYON.sky, 1.04);
+    crayonStroke(ctx, [[36,192],[58,160],[198,160],[220,192],[198,216],[58,216],[36,192]], line, 4);
+    [[88,132],[148,104],[188,144]].forEach(([x, y], i) => {
+      crayonCircle(ctx, x, y, 24, done ? CRAYON.brown : PENCIL, done, 4.2);
       ctx.fillStyle = done ? "#5c3a1e" : PENCIL;
       [[-6,-6],[8,0],[-2,8]].forEach(([dx, dy]) => { ctx.beginPath(); ctx.arc(x + dx, y + dy, 3.6, 0, 7); ctx.fill(); });
     });
   } else if (key === "card") {
-    if (done) fillPath(ctx, [[62,66],[194,66],[194,190],[62,190]], CRAYON.white);
-    penPath(ctx, [[62,66],[194,66],[194,190],[62,190]], line, 3.8, true);
-    penPath(ctx, [[62,66],[128,140],[194,66]], line, 3.4);
-    ctx.fillStyle = done ? CRAYON.red : PENCIL;
-    ctx.beginPath(); ctx.moveTo(128, 182); ctx.bezierCurveTo(102, 158, 108, 134, 128, 142); ctx.bezierCurveTo(148, 134, 154, 158, 128, 182); ctx.fill();
+    if (done) crayonFill(ctx, [[56,60],[200,60],[200,186],[56,186]], CRAYON.white, 1.03);
+    crayonStroke(ctx, [[56,60],[200,60],[200,186],[56,186],[56,60]], line, 4.2);
+    crayonStroke(ctx, [[56,60],[128,140],[200,60]], line, 3.8);
+    crayonHeart(ctx, 128, 184, 1.1, done ? CRAYON.red : PENCIL);
   } else if (key === "finale") {
-    if (done) fillPath(ctx, [[36,204],[36,40],[220,40],[220,204]], CRAYON.blue);
-    penPath(ctx, [[36,204],[36,40],[220,40],[220,204]], line, 4, true);
-    for (const [x0, x1] of [[36, 92], [164, 220]]) {
-      if (done) fillPath(ctx, [[x0,40],[x1,40],[x1 - 14,204],[x0 + 14,204]], CRAYON.red);
-      penPath(ctx, [[x0,40],[x1,40],[x1 - 14,204],[x0 + 14,204]], line, 3, true);
+    if (done) crayonFill(ctx, [[34,206],[34,42],[222,42],[222,206]], CRAYON.sky, 1.03);
+    crayonStroke(ctx, [[34,206],[34,42],[222,42],[222,206],[34,206]], line, 4.4);
+    for (const [x0, x1] of [[34, 88], [168, 222]]) {
+      if (done) crayonFill(ctx, [[x0,42],[x1,42],[x1 - 16,206],[x0 + 16,206]], CRAYON.red, 1.03);
+      crayonStroke(ctx, [[x0,42],[x1,42],[x1 - 16,206],[x0 + 16,206]], line, 3.6);
     }
-    [[100, .8], [128, 1], [156, .8]].forEach(([x, s]) => sockPuppet(ctx, x, 178 - s * 14, s * .46, done, 0));
+    [[104, .55], [128, .68], [152, .55]].forEach(([x, s]) => sockPuppet(ctx, x, 172 - s * 16, s, done, 0));
+    crayonStar(ctx, 128, 26, 10, done ? CRAYON.yellow : PENCIL);
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
 }
 
-// 立体纸片立牌：一块主画板配两条纸斜撑，弹出时从平躺立起并轻轻摇摆。
+// 立体纸片立牌：主画板底部带一条向后折的纸脚（真立体书的折翼做法），
+// 立起时纸脚贴在页面上——不再用会插进页面下方的斜撑。
 function makePopup(key, done) {
   const group = new THREE.Group();
   const stand = new THREE.Group();
   const material = new THREE.MeshStandardMaterial({map:drawPopupTexture(key, done), transparent:true, alphaTest:.08, side:THREE.DoubleSide, roughness:.9});
   const board = new THREE.Mesh(new THREE.PlaneGeometry(.44, .385), material);
   board.position.y = .19;
+  const flap = new THREE.Mesh(
+    new THREE.PlaneGeometry(.28, .15).translate(0, -.075, 0),
+    new THREE.MeshStandardMaterial({color:0xf1e6cb, roughness:1, side:THREE.DoubleSide}));
+  flap.position.y = -.186;
+  flap.rotation.x = 1.62;
+  board.add(flap);
   stand.add(board);
-  const legMat = new THREE.MeshStandardMaterial({color:0xefe3c2, roughness:1, side:THREE.DoubleSide});
-  for (const s of [-1, 1]) {
-    const leg = new THREE.Mesh(new THREE.PlaneGeometry(.3, .34), legMat);
-    leg.position.set(s * .1, .15, -.09);
-    leg.rotation.x = .95;
-    stand.add(leg);
-  }
   stand.rotation.x = -Math.PI / 2;
   group.add(stand);
   group.userData = {stand, phase: Math.random() * 6.28, key};
