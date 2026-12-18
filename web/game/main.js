@@ -1535,15 +1535,38 @@ class App {
   }
 
   // ---------- 剧情过场 ----------
-  // 开场空镜：小镇全景 → 横向掠过广场 → 花店二楼（诺拉家的窗）→ 面包房 → 社区中心空舞台。
-  // 六秒钟一镜、中间夹一段横移，跨屋顶的几段自己抬高绕开（见 playStory 的 arc）。
+  // 开场分镜：雪落 → 村庄缓缓旋转 → 花店门口（诺拉出来看雪）→ 二楼窗 → 面包房 → 社区中心。
+  // 每镜之间直接切，镜内只做很缓的推、摇、升，慢一点更耐看。
   introShots() {
+    // 绕镇中心转的那一镜：起点与终点都在这条圆弧上，切进切出对得上。
+    const spin = {cx: -2, cz: 2, r: 34, y: 18.5};
+    const at = a => [spin.cx + Math.cos(a) * spin.r, spin.y, spin.cz + Math.sin(a) * spin.r];
     return [
-      {dur: 4600, cam: [20, 17, 30], look: [-4, 1.5, 2], text: "story.intro-1", sfx: function() { this.playSfx("bell"); this.playSfx("wind"); }},
-      {dur: 4400, cam: [-4, 15.5, 27], look: [-6, 3.5, 4], text: "story.intro-2"},
-      {dur: 4400, cam: [-20, 5.2, 30], look: [-30.16, 4.2, 20.52], text: "story.intro-3"},
-      {dur: 4200, cam: [26, 5.2, 24], look: [20.7, 3.6, 15.7], text: "story.intro-4", sfx: function() { this.playSfx("bell"); }},
-      {dur: 5000, cam: [4, 6, 9], look: [-9.2, 3.8, -1.5], text: "story.intro-5", sfx: function() { this.playSfx("chime"); }},
+      // 一、雪从天上落下来：站在面包房街口仰头，镜头缓缓上飘。
+      {dur: 4400, cut: true, from: [27, 2.2, 24], fromLook: [24, 11, 20], cam: [27, 2.6, 24.3], look: [24, 12.4, 20],
+       text: "story.intro-1", sfx: function() { this.playSfx("wind"); }},
+      // 二、俯瞰村庄，绕着镇中心缓缓转过去。
+      {dur: 5600, cut: true, from: at(.22), fromLook: [-2, 3.2, 2], cam: at(.22), look: [-2, 3.2, 2],
+       text: "story.intro-2", sfx: function() { this.playSfx("bell"); },
+       animate: function(t) {
+         const a = .22 + 1.02 * t;
+         this.camera.position.set(spin.cx + Math.cos(a) * spin.r, spin.y, spin.cz + Math.sin(a) * spin.r);
+         this.lastLook = new THREE.Vector3(-2, 3.2, 2);
+         this.camera.lookAt(this.lastLook);
+       }},
+      // 三、花店：从门口一路升到二楼，诺拉推门出来抬头看雪。
+      {dur: 4800, cut: true, from: [-20, 2.8, 30], fromLook: [-30.16, 3.4, 20.52], cam: [-20.6, 6.6, 30.4], look: [-30.16, 5.2, 20.52],
+       text: "story.intro-3", sfx: function() { this.playSfx("door"); this.spawnDoorNora(); },
+       animate: function(t) { this.walkOutNora(t); }},
+      // 四、摇到二楼窗与阳台。
+      {dur: 4200, from: [-20.6, 6.6, 30.4], fromLook: [-30.16, 5.2, 20.52], cam: [-24, 7.4, 29], look: [-30.16, 6.4, 20.52],
+       text: "story.intro-4"},
+      // 五、面包房。
+      {dur: 4000, cut: true, from: [26, 5.2, 24], fromLook: [20.7, 3.6, 15.7], cam: [26.6, 5.4, 24.2], look: [20.7, 3.7, 15.7],
+       text: "story.intro-5", sfx: function() { this.playSfx("bell"); }},
+      // 六、社区中心空舞台。
+      {dur: 4800, cut: true, from: [4, 6, 9], fromLook: [-9.2, 3.8, -1.5], cam: [3.4, 6.2, 9.4], look: [-9.2, 3.9, -1.5],
+       text: "story.intro-6", sfx: function() { this.playSfx("chime"); }},
     ];
   }
   // 放卡之夜机位：二楼地板高度从导航取；床在房间左侧深处（约 -0.9, 1.5）。
@@ -1586,6 +1609,13 @@ class App {
     try {
       for (const shot of shots) {
         if (shot.sfx) shot.sfx.call(this);
+        // 硬切的分镜：先把机位直接摆到起点，省掉镜头自己飞过去的那段。
+        if (shot.cut) {
+          const p = shot.from || shot.cam, l = shot.fromLook || shot.look;
+          this.camera.position.set(p[0], p[1], p[2]);
+          this.lastLook = new THREE.Vector3(l[0], l[1], l[2]);
+          this.camera.lookAt(this.lastLook);
+        }
         const target = new THREE.Vector3(...shot.cam);
         const lookTo = new THREE.Vector3(...shot.look);
         const from = this.camera.position.clone();
@@ -1611,6 +1641,7 @@ class App {
           this.lastLook = lookFrom.clone().lerp(lookTo, k);
           this.camera.lookAt(this.lastLook);
           if (this.storyFill) this.storyFill.position.copy(this.camera.position).add(new THREE.Vector3(0, .3, 0));
+          this.tickStageCast();
           shot.animate?.call(this, t);
         });
       }
@@ -1639,6 +1670,42 @@ class App {
     nora.group.rotation.set(0, 0, 1.5);   // 身体沿床面放平
     this.scene.add(nora.group);
     this.stageCast.push(nora);
+  }
+  // 开场用：花店门口的小诺拉，推门出来、站住抬头看雪。
+  spawnDoorNora() {
+    if (this.stageCast) return;
+    this.stageCast = [];
+    const entry = this.makeActor("nora", "");
+    const door = [-30.16, 20.52];              // 花店临街的门（世界坐标）
+    const gy = this.nav?.elevation(door[0], -door[1]) ?? 0;
+    entry.door = new THREE.Vector3(door[0], gy, door[1]);
+    // 门口朝街心，出门后往镜头这边走。
+    entry.heading = new THREE.Vector3(.72, 0, .69).normalize();
+    entry.group.position.copy(entry.door);
+    entry.group.rotation.y = Math.atan2(entry.heading.x, entry.heading.z);
+    this.scene.add(entry.group);
+    entry.child = entry.group.children[0];
+    this.playClip(entry.child, "walk", 0);
+    this.castTickAt = performance.now();
+    this.stageCast.push(entry);
+  }
+  // 演出用的临时角色自己走动画：playStory 每帧调一次。
+  tickStageCast() {
+    const now = performance.now();
+    const dt = Math.min(.12, (now - (this.castTickAt || now)) / 1000);
+    this.castTickAt = now;
+    for (const entry of this.stageCast || []) entry.group.traverse(node => node.userData.rig?.mixer.update(dt));
+  }
+  // 出门 → 站住 → 仰头：前四成时间走两步，之后停在门口看雪。
+  walkOutNora(t) {
+    const entry = this.stageCast?.[0];
+    if (!entry || !entry.door) return;
+    const walk = Math.min(1, t / .42);
+    const eased = walk * walk * (3 - 2 * walk);
+    entry.group.position.copy(entry.door).addScaledVector(entry.heading, 1.25 * eased);
+    if (walk >= 1) this.playClip(entry.child, "idle", .25);
+    // 停住后整个身子微微后仰，看起来是抬头看雪。
+    entry.group.rotation.x = -.1 * Math.max(0, (t - .55) / .35);
   }
   // 木偶戏观众：两排大人 + 一排孩子 + 台上的诺拉。
   spawnAudience() {
