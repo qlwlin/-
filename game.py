@@ -7,6 +7,7 @@ from pathlib import Path
 
 VERSION = 3
 WORLD = Path(__file__).resolve().parent / "web" / "world"
+TOWN_START = (35.12, 39.0)
 WALKABLE_STEP = 1.8           # 路牙、积雪和台阶可以踩；更高的落差是房顶或山坡
 REACH = 1.9                   # 交互与拾取距离（米）
 SPEED_WALK, SPEED_RUN = 3.2, 5.4
@@ -117,7 +118,7 @@ SCENES = {
         point("finn", "芬恩", 3.40, 2.20, "npc"),
         point("rose", "萝丝 · 借缎带与布卷", 1.80, 0.60, "npc"),
         door("out", "回到室外", 3.53, -3.35, "town", [-30.9, -21.2]),
-        door("stairs", "上楼 · 诺拉家", 1.65, 2.1, "home", [1.08, 2.1], ladder=True),
+        door("stairs", "上楼 · 诺拉家", 1.65, 2.1, "home", [1.08, 2.1]),
     ]),
     "home": room("home", "诺拉家 · 楼上住家", "flower", 1, False, [
         point("diary", "翻诺拉的练习本", -3.00, 1.50, "book"),
@@ -191,7 +192,7 @@ NORA_TOWN_LABEL = {"square": "广场", "park": "公园", "flower": "花店"}
 
 def new_game(alias=""):
     return dict(schema=VERSION, story="puppet", alias=alias, scene="town",
-                position=[36.08, 39.60], phase="morning", inventory={}, carrying=None,
+                position=list(TOWN_START), phase="morning", inventory={}, carrying=None,
                 glasses=False, picked=[], met_nora=False, stage_seen=False, clues=[], journal="", chat=[], ground=[],
                 prepared=dict(puppets=False, backdrop=False, curtain=False, lights=False, cookies=False),
                 puppet_count=0, sew_step=0, light_repairs=0, bake_step=0, oven_at=None,
@@ -255,6 +256,37 @@ def elevation(map_id, level, x, y):
         return None
     value = heights[row * columns + col]
     return None if value == -32768 else value / 100.0
+
+
+def elevation_exact(map_id, level, x, y):
+    """与客户端 navigation.js 完全一致：先取最近格，再按四角双线性插值。
+
+    楼梯口这类坡面，取整与插值会差出小半级台阶，客户端按插值放行、服务端按
+    取整拒绝，就成了「按 E 有时进不去」。这里复刻客户端的算法，判据才对得齐。
+    """
+    origin, step, columns, rows, heights = grid(map_id, level)
+
+    def cell(c, r):
+        if 0 <= c < columns and 0 <= r < rows:
+            value = heights[r * columns + c]
+            return None if value == -32768 else value / 100.0
+        return None
+
+    col = int(math.floor((x - origin[0]) / step + 0.5))
+    row = int(math.floor((y - origin[1]) / step + 0.5))
+    near = cell(col, row)
+    if near is None:
+        return None
+    gx, gy = (x - origin[0]) / step, (y - origin[1]) / step
+    ix, iy = math.floor(gx), math.floor(gy)
+    corners = [cell(ix, iy), cell(ix + 1, iy), cell(ix, iy + 1), cell(ix + 1, iy + 1)]
+    if any(value is None for value in corners):
+        return near
+    if max(corners) - min(corners) > 0.75:
+        return near
+    a, b, c, d = corners
+    u, v = gx - ix, gy - iy
+    return (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v
 
 
 def walkable(map_id, level, x, y, foot=None):
@@ -423,6 +455,9 @@ def settle(p):
     if elevation(scene["map"], scene["level"], position[0], position[1]) is not None:
         return
     spot = nearest_stand(scene["map"], scene["level"], position[0], position[1])
+    if spot is None and scene["map"] == "town":
+        # Old saves can be several metres inside a newly solid building.
+        spot = nearest_stand("town", scene["level"], *position, radius=12)
     if spot is None:
         return
     p["position"] = [round(spot[0], 2), round(spot[1], 2)]
@@ -699,9 +734,11 @@ def act(p, data, ai=None, now=None):
         return
     if obj.get("dest"):
         if key == "stairs" and scene["map"] == "flower":
-            foot = elevation("flower", scene["level"], *p["position"])
-            need(foot is not None and foot >= 3.1 and nearby(p, obj, .85),
+            foot = elevation_exact("flower", scene["level"], *p["position"])
+            need(foot is not None and foot >= 2.8 and nearby(p, obj, .85),
                  "先沿木楼梯走到二楼梯口。")
+            if p["scene"] == "flower":
+                need(p["carrying"] in (None, "cloth"), "先放下箱子，再上楼。")
         need(not p["hiding"], "先从藏身处出来。")
         need(not blocked(p), "圣诞老人！圣诞老人！我要礼物！戴上墨镜就能脱身。")
         if key in ("up", "stairs") and obj.get("ladder"):
@@ -718,7 +755,7 @@ def act(p, data, ai=None, now=None):
                 and obj["dest"] != "town" and not obj["dest"].startswith("night_"):
             need(False, "夜里商店关门了。走后院烟囱。")
         p["scene"] = obj["dest"]
-        p["position"] = {"town": [36.08, 39.60]}.get(obj["dest"]) or obj.get("spawn") or [0, 0]
+        p["position"] = list(TOWN_START) if obj["dest"] == "town" else obj.get("spawn") or [0, 0]
         # 门口落点有时正好压在门框那一格上，挪到最近能站的地方。
         target = SCENES[p["scene"]]
         if elevation(target["map"], target["level"], p["position"][0], p["position"][1]) is None:

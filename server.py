@@ -465,6 +465,47 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.check_origin()
             path = urlsplit(self.path).path
+            if path == "/game/login-night.mp4":
+                target = ROOT / "web/game/login-night.mp4"
+                if not target.is_file():
+                    raise GameError("影片不存在。", 404)
+                size = target.stat().st_size
+                start, end = 0, size - 1
+                span = self.headers.get("Range")
+                if span:
+                    match = re.fullmatch(r"bytes=(\d{0,18})-(\d{0,18})", span)
+                    if match and any(match.groups()):
+                        a, b = match.groups()
+                        start = int(a) if a else max(0, size - int(b))
+                        end = min(int(b), end) if a and b else end
+                    else:
+                        start = size
+                    if start > end:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                self.send_response(206 if span else 200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                if span:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                remaining = end - start + 1
+                self.send_header("Content-Length", str(remaining))
+                self.end_headers()
+                with target.open("rb") as stream:
+                    stream.seek(start)
+                    while remaining:
+                        chunk = stream.read(min(remaining, 65536))
+                        if not chunk:
+                            break
+                        try:
+                            self.wfile.write(chunk)
+                        except (BrokenPipeError, ConnectionResetError):
+                            break
+                        remaining -= len(chunk)
+                return
             if path.startswith("/audio/"):
                 self.send_audio(path)
                 return
@@ -485,6 +526,7 @@ class Handler(BaseHTTPRequestHandler):
                      "/game/style.css": ("game/style.css", "text/css"),
                      "/game/main.js": ("game/main.js", "text/javascript"),
                      "/game/winter.js": ("game/winter.js", "text/javascript"),
+                     "/game/props.js": ("game/props.js", "text/javascript"),
                      "/game/navigation.js": ("game/navigation.js", "text/javascript"),
                      "/game/i18n.js": ("i18n.js", "text/javascript"),
                      "/game/login-town.jpg": ("game/login-town.jpg", "image/jpeg")}

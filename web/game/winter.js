@@ -13,42 +13,6 @@ const looks = [
 const phaseLook = {morning:0, christmas:0, afternoon:1, dusk:2, night:3};
 const output = "\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n";
 
-function pineGeometry(width, lean) {
-  const positions = [], colors = [], weights = [];
-  function face(a,b,c,tint) {
-    const color = new T.Color(tint);
-    for (const p of [a,b,c]) {
-      positions.push(...p); colors.push(color.r,color.g,color.b);
-      weights.push(Math.min(1, Math.max(0,(p[1] - 1) / 9) ** 1.3 + Math.hypot(p[0],p[2]) * .12));
-    }
-  }
-  const point = (a,r,y) => [Math.cos(a)*r + lean*y*y*.01,y,Math.sin(a)*r];
-  for (let j=0;j<9;j++) {
-    const a=j*2*Math.PI/9, b=(j+1)*2*Math.PI/9;
-    face(point(a,.18,0),point(a,.045,9.9),point(b,.18,0),0x644936);
-    face(point(b,.18,0),point(a,.045,9.9),point(b,.045,9.9),0x715442);
-  }
-  // 每一枝由上下两组有厚度的三角面闭合，上表面覆雪，树根固定。
-  for (let layer=0;layer<8;layer++) {
-    const t=layer/8, y=2.05+t*8.6, count=9-Math.floor(t*4);
-    for(let j=0;j<count;j++) {
-      const a=j*2*Math.PI/count+layer*2.4, r=width*(1-t)*(.92+.12*Math.sin(a*7+layer));
-      const base=point(a,.025,y+1.12), tip=point(a,r,y-.2+.13*Math.sin(j*8));
-      const l=point(a-.42,r*.67,y+.15), h=point(a+.42,r*.67,y+.15);
-      const ridge=point(a,r*.54,y+.65), belly=point(a,r*.5,y-.19);
-      face(base,h,ridge,0xdbebed); face(ridge,h,tip,0xb9d5d9);
-      face(base,ridge,l,0xf0f3eb); face(l,ridge,tip,(j+layer)%3 ? 0xccdfdc : 0x70988d);
-      face(base,belly,h,0x305648); face(h,belly,tip,0x406c59);
-      face(base,l,belly,0x284e43); face(l,tip,belly,0x386553);
-    }
-  }
-  const g=new T.BufferGeometry();
-  for(const [name,array,size] of [["position",positions,3],["color",colors,3],["flex",weights,1]])
-    g.setAttribute(name,new T.Float32BufferAttribute(array,size));
-  g.computeVertexNormals();
-  return g;
-}
-
 export class WinterEnvironment {
   constructor() {
     this.group=new T.Group(); this.group.name="WinterEnvironment";
@@ -56,7 +20,7 @@ export class WinterEnvironment {
     this.key=new T.DirectionalLight();
     this.fog=new T.Fog(0xffffff,42,185);
     this.time={value:0}; this.wind={value:.65};
-    this.cycleTime=0; this.mix=null;
+    this.cycleTime=0; this.mix=null; this.pines=new Map();
     const skyMat=new T.ShaderMaterial({side:T.BackSide,depthWrite:false,
       uniforms:{top:{value:new T.Color()},haze:{value:this.fog.color},sun:{value:this.key.position},tint:{value:this.key.color}},
       vertexShader:`varying vec3 ray;
@@ -89,38 +53,70 @@ export class WinterEnvironment {
   buildForest(model) {
     if(this.forest) return;
     this.forest=new T.Group(); this.forest.name="WindPines";
-    const mat=new T.MeshStandardMaterial({vertexColors:true,roughness:.94,side:T.DoubleSide});
-    mat.onBeforeCompile=s=>{
-      Object.assign(s.uniforms,{windClock:this.time,windForce:this.wind});
-      s.vertexShader="attribute float flex; uniform float windClock,windForce;\n"+s.vertexShader.replace(
-        "#include <project_vertex>",`#include <project_vertex>
-        vec3 wp=(modelMatrix*instanceMatrix*vec4(position,1.)).xyz;
-        float gust=sin(windClock*1.25+wp.x*.12+wp.z*.085)+.28*sin(windClock*2.6+wp.y*1.2);
-        mvPosition.xyz+=mat3(viewMatrix)*vec3(1.,.05,.31)*gust*windForce*.21*flex;
-        gl_Position=projectionMatrix*mvPosition;`);
-    };
-    const buckets=new Map(), geometries=new Map();
+    // 原树骨骼直接来自 GLB 里的 PINE_SRC_* 资产：同一种树的节点共用一份几何，
+    // 按几何合并成 InstancedMesh，既保住真实枝叶又只花掉几次绘制。
+    const batches=new Map();
     for(const tree of model.children.slice()){
       if(!/^Model_(?:FR_|Pine_)/.test(tree.name)) continue;
-      const special=tree.name==="Model_Pine_Park_tree0";
       tree.updateMatrix();
-      const matrix=tree.matrix.clone();
-      if(special) matrix.compose(new T.Vector3(22.15,.26,-32.65),new T.Quaternion(),new T.Vector3(.41,.36,.41));
-      const kind=/Slender|Bare/.test(tree.name)?0:/Ancient|Full|Spreading/.test(tree.name)?2:1;
-      const id=`${kind}:${Math.floor(matrix.elements[12]/32)}:${Math.floor(matrix.elements[14]/32)}`;
-      if(!buckets.has(id)) buckets.set(id,{kind,matrices:[]});
-      buckets.get(id).matrices.push(matrix);
+      const matrix=tree.name==="Model_Pine_Park_tree0"
+        ? new T.Matrix4().compose(new T.Vector3(22.15,.26,-32.65),new T.Quaternion(),new T.Vector3(.41,.36,.41))
+        : tree.matrix.clone();
       tree.visible=false;
+      // GLTFLoader 会把一株树的 5 个 primitive（树干/针叶/叶尖/阴影/积雪）拆成
+      // 5 个 Mesh，必须整株收进来，否则只能看到光秃秃的树干。
+      tree.traverse(node=>{
+        if(!node.isMesh || !node.geometry) return;
+        const id=node.geometry.uuid;
+        if(!batches.has(id)) batches.set(id,{geometry:node.geometry,material:node.material,matrices:[]});
+        batches.get(id).matrices.push(matrix);
+      });
     }
-    for(const {kind,matrices} of buckets.values()){
-      if(!geometries.has(kind)) geometries.set(kind,pineGeometry([1.68,2.55,3.2][kind],[.15,.32,-.21][kind]));
-      const batch=new T.InstancedMesh(geometries.get(kind),mat,matrices.length);
+    for(const {geometry,material,matrices} of batches.values()){
+      this.pineFlex(geometry);
+      const batch=new T.InstancedMesh(geometry,this.pineMaterial(material),matrices.length);
       matrices.forEach((m,i)=>batch.setMatrixAt(i,m));
       batch.computeBoundingSphere(); batch.boundingSphere.radius+=.6;
       this.forest.add(batch);
     }
     model.add(this.forest);
   }
+
+  // 越高越软的枝条权重，树根处为 0，风只吹树梢。
+  pineFlex(geometry) {
+    if(geometry.userData.flex) return;
+    geometry.userData.flex=true;
+    const position=geometry.getAttribute("position"), flex=new Float32Array(position.count);
+    for(let i=0;i<position.count;i++){
+      const x=position.getX(i), y=position.getY(i), z=position.getZ(i);
+      flex[i]=Math.min(1, Math.max(0,(y - 1) / 9) ** 1.3 + Math.hypot(x,z) * .12);
+    }
+    geometry.setAttribute("flex",new T.BufferAttribute(flex,1));
+  }
+
+  // 同一份原材质只克隆一次，克隆件里注入风动，原材质保持不动。
+  pineMaterial(material) {
+    const source=Array.isArray(material) ? material : [material];
+    const clone=item=>{
+      if(this.pines.has(item)) return this.pines.get(item);
+      const copy=item.clone();
+      copy.side=T.DoubleSide;
+      copy.onBeforeCompile=s=>{
+        Object.assign(s.uniforms,{windClock:this.time,windForce:this.wind});
+        s.vertexShader="attribute float flex; uniform float windClock,windForce;\n"+s.vertexShader.replace(
+          "#include <project_vertex>",`#include <project_vertex>
+        vec3 wp=(modelMatrix*instanceMatrix*vec4(position,1.)).xyz;
+        float gust=sin(windClock*1.25+wp.x*.12+wp.z*.085)+.28*sin(windClock*2.6+wp.y*1.2);
+        mvPosition.xyz+=mat3(viewMatrix)*vec3(1.,.05,.31)*gust*windForce*.21*flex;
+        gl_Position=projectionMatrix*mvPosition;`);
+      };
+      this.pines.set(item,copy);
+      return copy;
+    };
+    const copies=source.map(clone);
+    return Array.isArray(material) ? copies : copies[0];
+  }
+
   update(dt,camera,phase,mode,scale,height) {
     this.time.value+=dt; this.cycleTime+=dt;
     const cycle=(this.cycleTime/20)%4;

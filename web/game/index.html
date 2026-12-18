@@ -11,6 +11,7 @@
   <main>
     <!-- 登录 -->
     <section id="entry" class="screen entry" hidden>
+      <video id="entry-film" muted loop playsinline preload="none" aria-hidden="true" hidden></video>
       <div class="shade"></div>
       <header class="top-line"><span class="wordmark">APPLE TOWN <b>苹果镇</b></span><span data-i18n="ui.header-note">一段小镇的圣诞故事 · 01</span></header>
       <div class="story">
@@ -54,9 +55,12 @@
     <!-- 3D 游戏 -->
     <section id="game-screen" class="screen game" hidden>
       <canvas id="scene"></canvas>
+      <div id="shot-fade" aria-hidden="true" hidden></div>
+      <span id="focus-dot" aria-hidden="true" hidden></span>
       <header class="hud-top">
         <div class="where"><span class="kicker">APPLE TOWN / 3D</span><strong id="location">苹果镇</strong><span id="phase-name"></span></div>
         <nav class="hud-menu">
+          <button id="switch-view" type="button" hidden>切到第一人称 B</button>
           <button id="open-map" type="button" data-i18n="ui.map-btn">地图 M</button>
           <button id="open-tasks" type="button" data-i18n="ui.tasks-btn">任务 V</button>
           <button id="open-settings" type="button" data-i18n="ui.settings-btn">设置 C</button>
@@ -102,6 +106,10 @@
           <div class="row"><button id="vol-down" type="button" aria-label="减小音量">－</button><input id="volume" type="range" min="0" max="100" value="70" aria-label="音量"><button id="vol-up" type="button" aria-label="增大音量">＋</button><span id="volume-label">70%</span></div>
         </div>
         <div id="pane-picture" hidden>
+          <h3><label><input id="comfort" type="checkbox"> <span data-i18n="set.comfort">舒适镜头</span></label></h3>
+          <label><input id="focusDot" type="checkbox"> <span data-i18n="set.focus">第一人称中心点</span></label>
+          <div class="row"><label for="lookX" data-i18n="set.lookX">水平灵敏度</label><input id="lookX" type="range" min="25" max="150" step="5"><output for="lookX" id="lookX-value"></output></div>
+          <div class="row"><label for="lookY" data-i18n="set.lookY">垂直灵敏度</label><input id="lookY" type="range" min="25" max="150" step="5"><output for="lookY" id="lookY-value"></output></div>
           <h3><label for="weather-mode" data-i18n="set.weather">室外光照</label></h3>
           <select id="weather-mode"><option value="story" data-i18n="set.weather.story">跟随剧情</option><option value="cycle" data-i18n="set.weather.cycle">昼夜循环 · 80 秒</option></select>
           <h3 data-i18n="set.lang">语言</h3>

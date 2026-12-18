@@ -36,7 +36,8 @@ class Queue {
 }
 
 export class Navigation {
-  constructor(data) {
+  constructor(data, maxStep = 1.8) {
+    this.maxStep = maxStep;
     [this.x, this.y] = data.origin;
     this.step = data.step;
     this.columns = data.columns;
@@ -99,7 +100,7 @@ export class Navigation {
   }
 
   canStep(from, to) {
-    return this.open(to) && Math.abs(this.height[from] - this.height[to]) <= 180;
+    return this.open(to) && Math.abs(this.height[from] - this.height[to]) <= this.maxStep * 100;
   }
 
   route(origin, destination) {

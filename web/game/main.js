@@ -2,6 +2,7 @@ import * as THREE from "/game/vendor/three.module.min.js";
 import { GLTFLoader } from "/game/vendor/loaders/GLTFLoader.js";
 import { Navigation } from "/game/navigation.js";
 import { WinterEnvironment } from "/game/winter.js";
+import { makeProp, propKey } from "/game/props.js";
 
 const $ = id => document.getElementById(id);
 const clamp = (x, a, b) => Math.max(a, Math.min(x, b));
@@ -24,6 +25,7 @@ const ARRIVE_SUBTITLES = {town:"subtitle.back-town", flower:"subtitle.arrive-flo
 const PHASE_SUBTITLES = {afternoon:"subtitle.phase-afternoon", dusk:"subtitle.phase-dusk", night:"subtitle.phase-night", christmas:"subtitle.phase-christmas"};
 // 放卡之夜的两镜机位在 nightShots() 里按二楼地板高度动态生成（见 playStory 附近）。
 const DEFAULT_BINDS = {up:"KeyW",down:"KeyS",left:"KeyA",right:"KeyD",jump:"Space",sprint:"ShiftLeft",pickup:"KeyE",talk:"KeyF",tasks:"KeyV",map:"KeyM",settings:"KeyC",hide:"KeyH",slot1:"F1",slot2:"F2",slot3:"F3",slot4:"F4",slot5:"F5",slot6:"F6"};
+DEFAULT_BINDS.view = "KeyB";
 const BIND_ORDER = Object.keys(DEFAULT_BINDS);
 const BIND_CODE = /^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-2])|Shift(Left|Right)|Space)$/;
 const MUSIC_FILES = {day:"白日散步", hearth:"炉边", night:"雪夜", show:"木偶戏", quiet:"安静"};
@@ -100,9 +102,12 @@ class Marker {
     this.pickup = obj.kind === "pickup" || ["glasses","socks","thread","cotton","buttons","paint","cardboard","lightbox","flowerpots","scraps","well","coin_drawer","coin_counter"].includes(obj.id);
   }
   refresh(obj, groundY) {
+    const changed = this.obj.label !== obj.label;
     this.obj = obj;
     this.group.position.set(obj.x, groundY, -obj.y);
+    if (!changed) return;
     this.label.material.map.dispose();
+    this.label.material.dispose();
     const fresh = sprite(obj.label, obj.kind === "door" ? "#bfd8c2" : "#f2e8d4");
     fresh.position.y = this.labelHeight(obj);
     this.group.remove(this.label);
@@ -118,7 +123,26 @@ class Marker {
     this.ring.material.opacity = near ? .95 : .5 + Math.sin(t * 2.2) * .18;
     this.ring.scale.setScalar(near ? 1.12 : 1);
   }
-  dispose() { this.group.traverse(node => { if (node.material) { node.material.map?.dispose?.(); node.material.dispose(); } }); }
+  setProp(key, surface, model) {
+    if (this.propId === key && this.supportModel === model && this.propFloor === this.group.position.y) return;
+    if (this.prop) this.group.remove(this.prop);
+    this.prop = key ? makeProp(key) : null;
+    this.propId = key; this.supportModel = model; this.propFloor = this.group.position.y;
+    if (this.bob) this.bob.visible = !this.prop;
+    if (this.prop) {
+      this.prop.position.y = surface() + .008;
+      this.group.add(this.prop);
+      this.label.position.y = Math.max(this.labelHeight(this.obj),this.prop.position.y+.58);
+    } else this.label.position.y = this.labelHeight(this.obj);
+  }
+  dispose() {
+    if(this.prop)this.group.remove(this.prop); // Cached models belong to the prop library.
+    this.group.traverse(node => {
+      if (!node.material) return;
+      node.material.map?.dispose();node.material.dispose();
+      if(node.isMesh)node.geometry.dispose();
+    });
+  }
 }
 
 class App {
@@ -153,6 +177,7 @@ class App {
     this.guardCone = null;
     this.raycaster = new THREE.Raycaster();
     this.yaw = 2.5; this.pitch = .42; this.dist = 3.6;
+    this.eyePitch = 0;
     // 渲染分辨率系数：卡顿时下调、流畅后回升，高分屏核显不必手动降画质。
     this.renderScale = 1; this.frameCost = 0; this.scaleCooldown = 0;
     this.position = [0, 0]; this.foot = 0; this.stepLift = 0;
@@ -189,6 +214,10 @@ class App {
     return {lang: saved.lang === "en" ? "en" : "zh", music:["auto","day","hearth","night","show","quiet"].includes(saved.music) ? saved.music : "auto",
             volume: Number.isFinite(saved.volume) ? clamp(saved.volume, 0, 1) : .7, binds,
             cam:["near","mid","far"].includes(saved.cam) ? saved.cam : "mid",
+            indoorFirst: saved.indoorFirst === true,
+            comfort: saved.comfort !== false, focusDot: saved.focusDot !== false,
+            lookX: Number.isFinite(saved.lookX) ? clamp(saved.lookX,25,150) : null,
+            lookY: Number.isFinite(saved.lookY) ? clamp(saved.lookY,25,150) : null,
             weather:saved.weather === "cycle" ? "cycle" : "story",
             sound: saved.sound !== false};
   }
@@ -202,6 +231,7 @@ class App {
     document.querySelectorAll("[data-i18n-placeholder]").forEach(el => { el.placeholder = this.t(el.dataset.i18nPlaceholder); });
     document.querySelectorAll("[data-i18n-aria]").forEach(el => { el.setAttribute("aria-label", this.t(el.dataset.i18nAria)); });
     document.title = this.t("ui.title");
+    this.syncViewButton();
     this.syncSoundLabel();
   }
 
@@ -228,6 +258,19 @@ class App {
     $("entry").hidden = false;
   }
   setupAuthUI() {
+    const entry = $("entry"), film = $("entry-film");
+    const motion = matchMedia("(prefers-reduced-motion: reduce)");
+    const canPlay = () => !entry.hidden && !document.hidden && !motion.matches;
+    const syncFilm = () => {
+      if (!canPlay()) { film.pause(); film.hidden = true; return; }
+      if (!film.hasAttribute("src")) film.src = "/game/login-night.mp4";
+      film.play().catch(() => { if (film.paused) film.hidden = true; });
+    };
+    film.onplaying = () => { film.hidden = !canPlay(); };
+    film.onerror = () => { film.hidden = true; };
+    new MutationObserver(syncFilm).observe(entry, {attributes:true, attributeFilter:["hidden"]});
+    document.addEventListener("visibilitychange", syncFilm);
+    motion.addEventListener("change", syncFilm);
     $("login-tab").onclick = () => this.authTab(false);
     $("register-tab").onclick = () => this.authTab(true);
     $("toggle-password").onclick = () => {
@@ -399,7 +442,7 @@ class App {
     actor.traverse(node => { if (node.isSkinnedMesh && !mesh) mesh = node; });
     if (!mesh) return;
     const clips = {};
-    for (const name of ["idle", "walk", "run", "talk"]) {
+    for (const name of ["idle", "walk", "run", "talk", "jump"]) {
       const clip = this.castAnimations?.[id + "_" + name];
       if (clip) clips[name] = clip;
     }
@@ -407,6 +450,10 @@ class App {
     const rig = { owner: actor, clips, mixer: new THREE.AnimationMixer(actor), actions: {}, current: null };
     for (const [name, clip] of Object.entries(clips)) {
       const action = rig.mixer.clipAction(clip);
+      if (name === "jump") {
+        action.setLoop(THREE.LoopOnce, 1);
+        action.clampWhenFinished = true;
+      }
       action.enabled = true;
       action.setEffectiveWeight(1);
       rig.actions[name] = action;
@@ -496,7 +543,9 @@ class App {
     document.body.dataset.loading = "false";
   }
   setNav(info, position) {
-    this.nav = new Navigation(this.currentData.levels[info.level]);
+    this.resetComfortCamera();
+    const stairFloor = info.map === "flower" && info.level === 0;
+    this.nav = new Navigation(this.currentData.levels[info.level], stairFloor ? .42 : 1.8);
     // 环路路缘石：从导航数据里带上，用来挡住直接横跨路缘的移动。
     this.curbs = this.currentData.levels[info.level].curbs || [];
     this.position = position.slice();
@@ -535,12 +584,32 @@ class App {
     return best ? best[1] : position;
   }
 
+  // 图书馆立面同时被「纯黑」与「藏青线条」两套合批网格画了一遍，两片三角形严丝合缝地
+  // 共面，深度值一样，转动镜头时谁前谁后就来回翻，于是半圆窗那块一直闪。
+  // 把黑色那层整体往后压一丁点，让藏青线条稳定地盖住它。
+  fixFacadeDepth(model) {
+    if (!model || model.userData.facadeDepth) return;
+    model.userData.facadeDepth = true;
+    model.traverse(node => {
+      if (!node.isMesh || !node.material) return;
+      const materials = Array.isArray(node.material) ? node.material : [node.material];
+      for (const material of materials) {
+        if (/^TS_(?:black|iron_black)$/i.test(material.name || "")) {
+          material.polygonOffset = true;
+          material.polygonOffsetFactor = 1;
+          material.polygonOffsetUnits = 2;
+        }
+      }
+    });
+  }
+
   lightScene(info) {
     this.lighting.clear();
     const night = !!info.night;
     const town = info.map === "town";
     if (town && this.currentMap === "town") {
       this.winter.buildForest(this.currentModel);
+      this.fixFacadeDepth(this.currentModel);
       this.lighting.add(this.winter.group);
       this.scene.background = this.winter.fog.color;
       this.scene.fog = this.winter.fog;
@@ -596,6 +665,15 @@ class App {
       if (!initial && previous && previous.progress.scene === p.scene) this.phaseShift(p.phase);
     }
     this.syncMarkers(state.world.objects);
+    if (this.carriedId !== p.carrying) {
+      if (this.carriedProp) this.avatar.remove(this.carriedProp);
+      this.carriedId = p.carrying;
+      this.carriedProp = p.carrying ? makeProp(p.carrying) : null;
+      if(this.carriedProp){
+        this.carriedProp.position.set(0,.46,.29);
+        this.avatar.add(this.carriedProp);
+      }
+    }
     this.syncFigures(state);
     this.syncHud(p);
     this.syncDialogue(p, previous);
@@ -634,13 +712,26 @@ class App {
     const seen = new Set();
     const groundAt = (x, y) => this.nav?.elevation(x, y) ?? 0;
     for (const obj of objects) {
-      if (obj.id === "dropped" && this.markers.has("dropped")) { this.markers.get("dropped").refresh(obj, groundAt(obj.x, obj.y)); seen.add("dropped"); continue; }
       if (this.markers.has(obj.id)) { this.markers.get(obj.id).refresh(obj, groundAt(obj.x, obj.y)); }
       else {
         const marker = new Marker(obj, groundAt(obj.x, obj.y));
         this.markers.set(obj.id, marker);
         this.scene.add(marker.group);
       }
+      const marker=this.markers.get(obj.id), p=this.state.progress;
+      const model=this.state.world.scenes[p.scene].map===this.currentMap?this.currentModel:null;
+      marker.setProp(propKey(obj,p),()=>{
+        if(!model || obj.id==="dropped" || this.currentMap==="town")return 0;
+        const pos=marker.group.position;
+        const floor=this.nav?.elevation(obj.x,obj.y) ?? (this.currentLevel ? this.foot : 0);
+        model.updateWorldMatrix(true,true);
+        const ray=new THREE.Raycaster(new THREE.Vector3(pos.x,floor+1.40,pos.z),new THREE.Vector3(0,-1,0),0,1.5);
+        const hit=ray.intersectObject(model,true).find(h=>{
+          for(let n=h.object;n;n=n.parent)if(!n.visible)return false;
+          return h.face && h.face.normal.clone().transformDirection(h.object.matrixWorld).y>.62;
+        });
+        return (hit?.point.y ?? floor)-pos.y;
+      },model);
       seen.add(obj.id);
     }
     for (const [id, marker] of this.markers) {
@@ -856,7 +947,7 @@ class App {
     const rows = [];
     for (const obj of objects) {
       const d = Math.hypot(obj.x - this.position[0], obj.y - this.position[1]);
-      if (obj.id === "stairs" && this.currentMap === "flower" && (d > .85 || this.foot < 3.1)) continue;
+      if (obj.id === "stairs" && this.currentMap === "flower" && (d > .85 || this.foot < 2.8)) continue;
       if (d <= REACH) rows.push({obj, d});
     }
     rows.sort((a, b) => a.d - b.d);
@@ -886,8 +977,22 @@ class App {
   }
   async interact() {
     const best = this.candidates()[0];
-    if (!best || this.busy || this.transition) return;
+    if (!best || this.busy || this.transition || this.stairPending) return;
     const obj = best.obj;
+    if (obj.id === "stairs") {
+      this.stairPending = true;
+      const scene = this.state.progress.scene;
+      const pos = this.position.map(v => +v.toFixed(2));
+      try {
+        await this.moveTask;
+        if (this.state.progress.scene !== scene) return;
+        if (this.state.progress.position.some((v, i) => v !== pos[i]))
+          await this.postMove(pos, !!this.sprinting);
+        if (this.state.progress.scene === scene)
+          await this.action("interact", {target:obj.id});
+      } finally { this.stairPending = false; }
+      return;
+    }
     if (obj.kind === "door") { await this.enterDoor(obj); return; }
     if (obj.id === "carousel") {
       this.choose(this.t("choice.horse"), ["栗色小马","白色小马","灰色小马"].map(l => ({label:this.tr(l) || l, value:l})),
@@ -994,7 +1099,7 @@ class App {
   walkable(x, y, foot) {
     const height = this.nav.elevation(x, y);
     if (height === null) return null;
-    if (foot !== undefined && Math.abs(height - foot) > 1.8) return null;
+    if (foot !== undefined && Math.abs(height - foot) > this.nav.maxStep) return null;
     return height;
   }
   thresholdAt(x, y) {
@@ -1021,10 +1126,21 @@ class App {
     return this.walkable(px, py, this.foot) === null;
   }
   tryStep(dx, dy) {
+    const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / (this.nav.step * .45)));
+    let moved = false;
+    for (let i = 0; i < steps; i++) {
+      if (!this.stepPart(dx / steps, dy / steps)) break;
+      moved = true;
+    }
+    return moved;
+  }
+  stepPart(dx, dy) {
     const [x, y] = this.position;
-    if (this.entryBlocked(x + dx, y + dy)) {
-      if (!this.entryBlocked(x + dx, y)) { dy = 0; }
-      else if (!this.entryBlocked(x, y + dy)) { dx = 0; }
+    const blockX = dx !== 0 && this.entryBlocked(x + dx, y);
+    const blockY = dy !== 0 && this.entryBlocked(x, y + dy);
+    if (blockX || blockY || this.entryBlocked(x + dx, y + dy)) {
+      if (dx && !blockX) { dy = 0; }
+      else if (dy && !blockY) { dx = 0; }
       else return false;
     }
     if (Math.abs(dx) + Math.abs(dy) < 1e-4) return false;
@@ -1064,6 +1180,7 @@ class App {
     this.jumpVel = JUMP_SPEED;
   }
   updateMovement(dt) {
+    if (this.stairPending) return;
     // 走路不跟网络请求绑在一起。公网往返要几百毫秒，若用 busy 卡住，人就会一顿一顿，甚至完全迈不开步。
     if (!this.nav || this.transition || (this.state?.progress?.cutscene_at && !this.state?.progress?.ending)) return;
     const locked = !!this.state?.world?.blocked;
@@ -1112,7 +1229,7 @@ class App {
     if (this.jumpY > 0 || this.jumpVel) {
       this.jumpVel -= GRAVITY * dt;
       this.jumpY = Math.max(0, this.jumpY + this.jumpVel * dt);
-      if (this.jumpY === 0) this.jumpVel = 0;
+      if (this.jumpY === 0) { this.jumpVel = 0; this.landingTime = .16; }
     }
     // 落地时正好落在门槛或高路缘石里：推到最近的边外，避免站在模型中间。
     // 矮路缘石是可以踩着过的踏步，落地后不必把玩家弹回去，否则跳过去又被推回原处。
@@ -1130,14 +1247,22 @@ class App {
     this.stepLift = Math.max(0, (this.stepLift || 0) - dt * 3.2);
     this.avatar.position.set(this.position[0], this.foot + this.jumpY, -this.position[1]);
     if (this.character) {
-      // 走路时抬脚：迈步的起伏 + 上台阶时额外抬高一点，跨过台阶不再穿模。
-      const stride = moved ? Math.abs(Math.sin(this.walkTime)) * .07 : 0;
-      const lift = stride + this.stepLift;
+      // The captured stride already includes the pelvis lift; do not lift the planted shoe twice.
+      const lift = this.stepLift;
       this.character.position.y = THREE.MathUtils.lerp(this.character.position.y, lift, Math.min(1, dt * 22));
       const rig = this.character.userData.rig;
       const moving = moved || this.route.length > 0;
-      this.playClip(this.character, moving ? (this.sprinting ? "run" : "walk") : "idle", .16);
+      const airborne = this.jumpY > 0 || this.jumpVel !== 0;
+      const jumping = rig?.actions.jump && (airborne || this.landingTime > 0);
+      this.playClip(this.character, jumping ? "jump" : moving ? (this.sprinting ? "run" : "walk") : "idle", jumping ? .065 : .16);
       if (rig) {
+        if (jumping) {
+          const jump = rig.actions.jump;
+          const phase = airborne ? .30+.32*clamp((1-this.jumpVel/JUMP_SPEED)/2,0,1)
+            : .62+.38*(1-this.landingTime/.16);
+          jump.time = phase*jump.getClip().duration;
+          jump.setEffectiveTimeScale(0);
+        }
         rig.mixer.update(dt);
         const speed = this.sprinting ? 1.35 : 1.0;
         for (const name of ["walk", "run"]) {
@@ -1149,6 +1274,7 @@ class App {
       const hidden = !!this.state?.progress?.hiding;
       this.character.traverse(node => {
         if (node.name === "sunglasses") node.visible = worn;
+        if (node.name === "hat_shades") node.visible = !worn;
         if (!node.isMesh || !node.material) return;
         const materials = Array.isArray(node.material) ? node.material : [node.material];
         for (const material of materials) {
@@ -1171,7 +1297,8 @@ class App {
     this.lastMoveSent = now;
     this.lastSentPos = pos;
     this.lastSentSprint = sprint;
-    this.postMove(pos, sprint);
+    if (this.moveFlight) this.moveQueued = {pos, sprint};
+    else this.moveTask = this.postMove(pos, sprint);
   }
   async postMove(pos, sprint) {
     if (!this.state) return;
@@ -1190,7 +1317,7 @@ class App {
     if (this.moveQueued) {
       const next = this.moveQueued;
       this.moveQueued = null;
-      this.postMove(next.pos, next.sprint);
+      return this.postMove(next.pos, next.sprint);
     }
   }
   acceptMove(state) {
@@ -1215,6 +1342,26 @@ class App {
     }
     this.state = state;
   }
+  canSwitchView() {
+    return !!this.nav && this.currentMap !== "town" && !this.cinema;
+  }
+  firstPerson() { return this.canSwitchView() && this.prefs.indoorFirst; }
+  syncViewButton() {
+    const button = $("switch-view");
+    button.hidden = !this.canSwitchView();
+    button.textContent = `${this.t(this.firstPerson() ? "view.to-third" : "view.to-first")} ${this.keyLabel(this.bindings().view)}`;
+  }
+  toggleView() {
+    if (!this.canSwitchView() || !$("loading").hidden) return;
+    this.prefs.indoorFirst = !this.prefs.indoorFirst;
+    this.savePrefs();
+    this.syncViewButton();
+  }
+  resetComfortCamera() {
+    this.boomDistance = null;
+    this.clearanceTime = 0;
+    this.eyeFloor = null;
+  }
   updateCamera(dt) {
     if (!this.nav) return;
     // 开场信纸还摊开着：镜头停在小镇上空，等收信后一起降下去。
@@ -1226,42 +1373,99 @@ class App {
       this.camera.lookAt(pivot.x, pivot.y, pivot.z);
       return;
     }
+    const first = this.firstPerson();
+    const switched = this.wasFirst !== first;
+    if (switched) this.resetComfortCamera();
+    if (switched || this.viewAvailable !== this.canSwitchView()) {
+      this.wasFirst = first;
+      this.viewAvailable = this.canSwitchView();
+      this.avatar.visible = !first;
+      this.syncViewButton();
+    }
+    this.landingTime = Math.max(0, (this.landingTime || 0) - dt);
     const cinema = this.cinema;
-    if (cinema) { this.cineCamera(); return; }
+    $("focus-dot").hidden = !(first && this.prefs.focusDot);
+    $("shot-fade").hidden = !(cinema && this.prefs.comfort);
+    if (cinema) { this.boomDistance = null; this.cineCamera(); return; }
     if (this.transition) return;
     const ride = this.state?.progress?.carousel_at;
     const riding = ride && (Date.now() / 1000 - ride) < 7 && this.state.progress.scene === "town";
     if (riding) {
+      this.boomDistance = null;
       // 坐木马：镜头固定在木马外侧的观众位，看着木马转。
       // 玩家自己的位置和朝向完全不参与，所以不会出现「人物自己转起来」。
       this.rideCamera(dt, Date.now() / 1000 - ride);
       return;
     }
-    const pivotY = this.foot + 1.55;
+    if (!this.prefs.comfort || this.eyeFloor == null)
+      this.eyeFloor = this.foot;
+    else this.eyeFloor += (this.foot - this.eyeFloor) * -Math.expm1(-dt * 11);
+    const pivotY = this.eyeFloor + 1.55;
+    if (first) {
+      const [x,y] = this.position;
+      let eyeY = this.eyeFloor + this.jumpY + 1.38;
+      if (this.currentMap === "flower" && this.currentLevel === 0) {
+        // 板底已经低到跟前（人正爬楼梯口）时不再下压视线，否则等于把眼睛按回一楼。
+        for (const [x0,y0,x1,y1,bottom] of this.currentData.loftSlabs || []) {
+          const limit = bottom - .16;
+          if (limit <= this.foot + 1.2) continue;
+          if (x0 <= x && x <= x1 && y0 <= y && y <= y1) eyeY = Math.min(eyeY, limit);
+        }
+      }
+      this.camera.position.set(x, eyeY, -y);
+      this.camera.rotation.set(-this.eyePitch, this.yaw, 0, "YXZ");
+      return;
+    }
     const pivot = new THREE.Vector3(this.position[0], pivotY, -this.position[1]);
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
     const dir = new THREE.Vector3(Math.sin(this.yaw) * cp, sp, Math.cos(this.yaw) * cp);
     const shoulder = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).multiplyScalar(.45);
-    let best = this.dist;
-    for (let t = .4; t <= this.dist; t += .22) {
-      const point = pivot.clone().addScaledVector(dir, t).add(shoulder);
-      const height = this.nav.elevation(point.x, -point.z);
-      if (height === null || height + .32 > point.y) { best = Math.max(.5, t - .22); break; }
-    }
-    const target = pivot.clone().addScaledVector(dir, best).add(shoulder);
-    this.camera.position.lerp(target, Math.min(1, dt * 18));
-    // 楼板在一楼也可见，镜头不得从下方穿到板面上。
-    if (this.currentMap === "flower" && this.currentLevel === 0) {
-      const camera = this.camera.position;
-      for (const [x0,y0,x1,y1,bottom] of this.currentData.loftSlabs || []) {
-        if (pivotY <= bottom && x0 <= camera.x && camera.x <= x1 && y0 <= -camera.z && -camera.z <= y1)
-          camera.y = Math.min(camera.y, bottom - .16);
+    const target = pivot.clone().addScaledVector(dir, this.dist).add(shoulder);
+    const next = switched || this.prefs.comfort ? target : this.camera.position.clone().lerp(target, Math.min(1, dt * 18));
+    // Validate the smoothed position, including shoulder offset, against this frame's walls.
+    const boom = next.sub(pivot);
+    const length = boom.length();
+    const steps = Math.max(1, Math.ceil(length / Math.min(.18, this.nav.step * .45)));
+    const slabs = this.currentMap === "flower" && this.currentLevel === 0 ? this.currentData.loftSlabs : null;
+    let fraction = 1;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const x = pivot.x + boom.x*t, y = -pivot.z - boom.z*t, h = pivot.y + boom.y*t;
+      const floor = this.nav.elevation(x, y);
+      const hitsSlab = slabs?.some(([x0,y0,x1,y1,bottom]) =>
+        h >= bottom - .12 && h <= bottom + .35 && x >= x0 && x <= x1 && y >= y0 && y <= y1);
+      if (floor === null || floor + .32 > h || hitsSlab) {
+        fraction = Math.max(0, (i - 1) / steps - .09 / (length || 1));
+        break;
       }
     }
+    if (this.prefs.comfort) {
+      const safe = length * fraction;
+      // 遇墙立即收近；墙角连续让出空间后才限速回伸。
+      if (this.boomDistance == null || safe <= this.boomDistance) {
+        this.boomDistance = safe;
+        this.clearanceTime = 0;
+      } else if (safe - this.boomDistance > .04) {
+        this.clearanceTime += dt;
+        if (this.clearanceTime >= .22) this.boomDistance = Math.min(safe, this.boomDistance + dt * 2);
+      } else {
+        this.clearanceTime = 0;
+      }
+      fraction = this.boomDistance / (length || 1);
+    }
+    this.camera.position.copy(pivot).addScaledVector(boom, fraction);
+    // At a tight wall, hide the avatar instead of forcing the camera through geometry.
+    const clearance = length * fraction;
+    this.avatar.visible = clearance > (this.avatar.visible ? .34 : .52);
     const look = pivot.clone().addScaledVector(dir, -4).add(shoulder);
     this.camera.lookAt(look);
   }
   rideCamera(dt, elapsed) {
+    if (this.prefs.comfort) {
+      this.camera.position.set(0, 3.6, 10.2);
+      this.camera.lookAt(0, 1.9, -1.2);
+      return;
+    }
     // 木马中心在 (0, 1.2)，半径约 3.7 米。镜头站到南侧 9 米外略高，
     // 缓慢横移一点表现“转起来”，但绝不围着玩家打转。
     const t = Math.min(1, Math.max(0, elapsed / 7));
@@ -1308,9 +1512,15 @@ class App {
       [0, 3.4, 5.2, 0, 1.3, -2.0],
     ];
     const [px, py, pz, lx, ly, lz] = positions[shot];
-    // 每镜加一点缓慢的呼吸式横移，让固定机位活起来。
-    const sway = [Math.sin(t * .5) * .4, Math.sin(t * .37) * .16, Math.cos(t * .43) * .4];
-    this.camera.position.lerp(new THREE.Vector3(px + sway[0], py + sway[1], pz + sway[2]), .06);
+    if (this.prefs.comfort) {
+      const fromCut = Math.min(Math.abs(t), Math.abs(t - 12), Math.abs(t - 29));
+      $("shot-fade").style.opacity = String(clamp(1 - fromCut / .25, 0, 1));
+      this.camera.position.set(px, py, pz);
+    } else {
+      // 每镜加一点缓慢的呼吸式横移，让固定机位活起来。
+      const sway = [Math.sin(t * .5) * .4, Math.sin(t * .37) * .16, Math.cos(t * .43) * .4];
+      this.camera.position.lerp(new THREE.Vector3(px + sway[0], py + sway[1], pz + sway[2]), .06);
+    }
     this.camera.lookAt(lx, ly, lz);
   }
 
@@ -1776,7 +1986,7 @@ class App {
     if (this.winter.group.parent) this.renderer.toneMappingExposure = this.winter.update(
       dt,this.camera,this.state.progress.phase,this.prefs.weather,this.renderScale,this.renderer.domElement.height);
     this.renderer.render(this.scene, this.camera);
-    if (this.state?.progress?.phase === "night" && (this.tickAt === undefined || time - this.tickAt > 1200)) {
+    if (!this.stairPending && !this.busy && this.state?.progress?.phase === "night" && (this.tickAt === undefined || time - this.tickAt > 1200)) {
       this.tickAt = time;
       this.action("tick", {});
     }
@@ -1811,6 +2021,7 @@ class App {
     this.resize();
     addEventListener("blur", () => this.keys.clear());
     addEventListener("keydown", event => {
+      if (event.defaultPrevented) return;
       const typing = event.target.tagName === "INPUT" || event.target.tagName === "TEXTAREA" || event.target.tagName === "SELECT";
       // 按 Esc 先关掉打开的面板与对话框（含诺拉的聊天框），输入框里也生效。
       if (event.code === "Escape" && this.closeOverlays()) {
@@ -1823,6 +2034,7 @@ class App {
       if ($("game-screen").hidden) return;
       this.keys.add(event.code);
       if (event.repeat) return;
+      if (event.code === b.view) this.toggleView();
       if (event.code === b.jump) this.startJump();
       if (event.code === b.pickup) { this.interact(); this.beginHold(); }
       if (event.code === b.talk) {
@@ -1855,14 +2067,14 @@ class App {
     let drag = null;
     canvas.addEventListener("pointerdown", event => {
       if (document.pointerLockElement === canvas) return;
-      drag = {x:event.clientX, y:event.clientY, yaw:this.yaw, pitch:this.pitch, moved:false};
+      drag = {x:event.clientX, y:event.clientY, yaw:this.yaw, pitch:this.firstPerson() ? this.eyePitch : this.pitch, moved:false};
     });
     canvas.addEventListener("pointermove", event => {
       if (!drag) return;
       const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
       if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
-      this.yaw = drag.yaw - dx * .006;
-      this.pitch = clamp(drag.pitch + dy * .004, .04, 1.25);
+      this.yaw = drag.yaw - dx * .006 * this.lookScale("lookX");
+      this.setLookPitch(drag.pitch + dy * .004 * this.lookScale("lookY"));
     });
     canvas.addEventListener("pointerup", event => {
       if (drag && !drag.moved) {
@@ -1882,6 +2094,7 @@ class App {
     });
     canvas.addEventListener("wheel", event => {
       event.preventDefault();
+      if (this.firstPerson()) return;
       this.dist = clamp(this.dist * Math.exp(event.deltaY * .001), 1.6, 9);
     }, {passive:false});
     $("interact").onclick = () => this.interact();
@@ -1911,6 +2124,7 @@ class App {
     $("game-sound").onclick = () => this.setSound(!this.musicOn);
     // 右上角的地图、任务、设置三个按钮要能点开面板（键盘 M / V / C 也走同一套开关）。
     $("open-map").onclick = () => this.togglePanel("map-panel");
+    $("switch-view").onclick = () => this.toggleView();
     $("open-tasks").onclick = () => this.togglePanel("task-panel");
     $("open-settings").onclick = () => this.togglePanel("settings-panel");
     $("restart").onclick = () => this.action("restart", {});
@@ -1919,9 +2133,16 @@ class App {
     this.setupSettings();
     this.renderMap();
   }
+  lookScale(axis) {
+    return (this.prefs[axis] ?? (this.prefs.comfort ? (axis === "lookX" ? 65 : 55) : 100)) / 100;
+  }
   look(dx, dy) {
-    this.yaw -= dx * .0026;
-    this.pitch = clamp(this.pitch + dy * .0022, .04, 1.25);
+    this.yaw -= dx * .0026 * this.lookScale("lookX");
+    this.setLookPitch((this.firstPerson() ? this.eyePitch : this.pitch) + dy * .0022 * this.lookScale("lookY"));
+  }
+  setLookPitch(value) {
+    if (this.firstPerson()) this.eyePitch = clamp(value, -1.4, 1.4);
+    else this.pitch = clamp(value, .04, 1.25);
   }
   togglePanel(id) {
     const panel = $(id);
@@ -2004,6 +2225,16 @@ class App {
       this.prefs.lang = button.dataset.lang;
       this.savePrefs(); this.applyI18n(); this.applyState(this.state, true); this.renderSettings(); this.renderMap();
     };
+    for (const id of ["comfort", "focusDot"]) $(id).onchange = () => {
+      this.prefs[id] = $(id).checked;
+      if (id === "comfort") this.resetComfortCamera();
+      this.savePrefs(); this.renderSettings();
+    };
+    for (const axis of ["lookX","lookY"]) $(axis).oninput = () => {
+      this.prefs[axis] = Number($(axis).value);
+      $(axis + "-value").value = $(axis).value + "%";
+      this.savePrefs();
+    };
     $("cam-options").onclick = event => {
       const button = event.target.closest("[data-cam]");
       if (!button) return;
@@ -2051,14 +2282,21 @@ class App {
   }
   renderSettings() {
     $("weather-mode").value = this.prefs.weather;
+    for (const id of ["comfort", "focusDot"]) $(id).checked = this.prefs[id];
+    for (const axis of ["lookX","lookY"]) {
+      $(axis).value = Math.round(this.lookScale(axis) * 100);
+      $(axis + "-value").value = $(axis).value + "%";
+    }
     document.querySelectorAll("#music-options button").forEach(b => b.classList.toggle("active", b.dataset.music === this.prefs.music));
     document.querySelectorAll("#lang-options button").forEach(b => b.classList.toggle("active", b.dataset.lang === this.prefs.lang));
     document.querySelectorAll("#cam-options button").forEach(b => b.classList.toggle("active", b.dataset.cam === this.prefs.cam));
     $("volume").value = Math.round(this.prefs.volume * 100);
     $("volume-label").textContent = Math.round(this.prefs.volume * 100) + "%";
     const board = $("bind-list");
+    this.syncViewButton();
     board.replaceChildren();
     const labels = {up:"前进",down:"后退",left:"左移",right:"右移",jump:"跳跃",sprint:"加速",pickup:"互动",talk:"对话",tasks:"任务",map:"地图",settings:"设置",hide:"躲藏",slot1:"物品1",slot2:"物品2",slot3:"物品3",slot4:"物品4",slot5:"物品5",slot6:"物品6"};
+    labels.view = this.t("view.bind");
     for (const id of BIND_ORDER) {
       const row = document.createElement("button");
       row.type = "button";

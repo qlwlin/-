@@ -23,6 +23,28 @@ class RuleFlow(unittest.TestCase):
         self.now += 1.0
         game.act(self.p, dict(action=action, **data), now=self.now)
 
+    def test_street_props_and_park_exit(self):
+        for point in [(-8.4, -4.6), (9.4, -10.5), (31.08, 42.7), (33.88, 38.2)]:
+            with self.subTest(point=point):
+                self.assertIsNone(game.elevation("town", 0, *point))
+        self.assertIsNotNone(game.elevation("town", 0, *game.TOWN_START))
+        self.p.update(scene="town", position=[36.08, 39.96])
+        game.settle(self.p)
+        self.assertLess(math.dist(self.p["position"], game.TOWN_START), 2)
+        self.assertIsNotNone(game.elevation("town", 0, *self.p["position"]))
+
+    def test_bakery_plaza_solids_and_save_recovery(self):
+        for point in ([28.98, 1.58], [25.6, -4.3], [-27, 4.2]):
+            with self.subTest(point=point):
+                self.assertIsNone(game.elevation("town", 0, *point))
+                self.p.update(scene="town", position=point[:], foot=-1.11)
+                game.settle(self.p)
+                self.assertNotEqual(self.p["position"], point)
+                self.assertIsNotNone(self.p["foot"])
+                self.assertEqual(self.p["foot"], game.elevation("town", 0, *self.p["position"]))
+        self.assertAlmostEqual(game.elevation("town", 0, 28.9, 4), -.14, places=2)
+        self.assertAlmostEqual(game.elevation("town", 0, 26, -15), .06, places=2)
+
     def test_ring_road_stairs_round_trip(self):
         for x in (37.8, 39.57, 40.2):
             with self.subTest(x=x):
@@ -56,6 +78,17 @@ class RuleFlow(unittest.TestCase):
         for pos in reversed(route):
             self.do("move", position=pos)
         self.assertEqual((self.p["scene"], self.p["foot"]), ("flower", 0))
+
+    def test_flower_landing_with_cloth(self):
+        self.p.update(alias="旅人", scene="flower", position=[1.2, 2.1], carrying="cloth")
+        with self.assertRaises(game.RuleError):
+            self.do("interact", target="stairs")
+        self.p["position"] = [2.4, 2.1]
+        self.do("interact", target="stairs")
+        self.assertEqual((self.p["scene"], self.p["carrying"]), ("home", "cloth"))
+        self.do("move", position=[.8, 2.1])
+        self.do("interact", target="stairs")
+        self.assertEqual((self.p["scene"], self.p["carrying"]), ("flower", "cloth"))
 
     def hit(self, key, **data):
         obj = next(o for o in game.objects(self.p) if o["id"] == key)
@@ -422,6 +455,24 @@ class AccountFlow(unittest.TestCase):
                 return response.status, json.loads(response.read())
         except HTTPError as error:
             return error.code, json.loads(error.read())
+
+    def test_login_film_byte_ranges(self):
+        film = server.ROOT / "web/game/login-night.mp4"
+        size = film.stat().st_size
+        client = build_opener()
+        url = self.base + "/game/login-night.mp4"
+        with film.open("rb") as source:
+            for span, start, end in (("bytes=0-63", 0, 63), ("bytes=-32", size-32, size-1)):
+                with client.open(Request(url, headers={"Range": span})) as res:
+                    self.assertEqual(res.status, 206)
+                    self.assertEqual(res.headers.get_content_type(), "video/mp4")
+                    self.assertEqual(res.headers["Content-Range"], f"bytes {start}-{end}/{size}")
+                    source.seek(start)
+                    self.assertEqual(res.read(), source.read(end-start+1))
+        with self.assertRaises(HTTPError) as caught:
+            client.open(Request(url, headers={"Range": f"bytes={size}-"}))
+        self.assertEqual(caught.exception.code, 416)
+        caught.exception.close()
 
     def test_auth_config_three_slots_isolation_and_revisions(self):
         a = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))

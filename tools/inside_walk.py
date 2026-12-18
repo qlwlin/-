@@ -43,7 +43,10 @@ def build_nav(objects, extent, step, floor, extra_height=None, skip=()):
     objects 是这个房间里所有可见网格；地板用 floor 给出的高度，
     其余网格当障碍。
     """
-    tree, owners = surface(objects)
+    # Discard pass-through meshes before casting; a door or rug must not mask
+    # a cabinet or wall behind it by consuming the first hit.
+    tree, _ = surface([obj for obj in objects if not is_door(obj.name)
+                       and not any(word in obj.name for word in skip)])
     x0, x1, y0, y1 = extent
     columns = math.floor((x1 - x0) / step) + 1
     rows = math.floor((y1 - y0) / step) + 1
@@ -70,14 +73,14 @@ def build_nav(objects, extent, step, floor, extra_height=None, skip=()):
                 low = level + BODY_LOW
                 span = BODY_HIGH - BODY_LOW
                 for dx, dy in probes:
-                    hit, _, face, _ = tree.ray_cast(Vector((x + dx, y + dy, level + BODY_HIGH)),
+                    hit, _, _, _ = tree.ray_cast(Vector((x + dx, y + dy, level + BODY_HIGH)),
                                                     Vector((0, 0, -1)), span)
                     if hit is None:
                         continue
-                    name = owners[face] if face is not None and face < len(owners) else ""
-                    if is_door(name) or any(word in name for word in skip):
-                        continue
                     blocked = True
                     break
+                if not blocked:
+                    blocked = any(tree.find_nearest((x, y, level + h), BODY_RADIUS)[0] is not None
+                                  for h in (.46, .76, 1.06, 1.36))
             values.append(-32768 if blocked else round(level * 100))
     return {"origin": [x0, y0], "step": step, "columns": columns, "rows": rows, "height": values}
