@@ -519,7 +519,8 @@ def goal(p):
         return "沿小路走进小镇，捡起台阶上的旧墨镜"
     if not p["glasses"] and not p["ending"]:
         return "戴上墨镜，孩子们才认不出你"
-    if not p["met_nora"]:
+    # 读过练习本又自己走到社区中心的玩家，别再指回诺拉的房间。
+    if not p["met_nora"] and not p.get("stage_seen"):
         return "去诺拉房间翻翻她的练习本，找点线索"
     if p["ending"]:
         return "演出结束了，去听听居民们说什么"

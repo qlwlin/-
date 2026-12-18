@@ -153,6 +153,9 @@ class App {
     this.prefs = this.loadPrefs();
     this.state = null;
     this.busy = false;
+    // 任务面板的新任务提示只弹一次：打开过面板就记住（本地记录，换设备重弹一次无妨）。
+    this.taskPanelSeen = false;
+    try { this.taskPanelSeen = localStorage.getItem("apple-town-task-seen") === "1"; } catch (e) {}
     this.keys = new Set();
     // 音乐默认开着；浏览器要求先有用户操作，所以真正出声要等第一次点击（登录按钮、开锁画面等）。
     // 关掉过声音的账号按保存的偏好恢复成静音。
@@ -900,8 +903,12 @@ class App {
       }
     }
     const objective = $("objective");
-    // 读过练习本、还没去社区中心时，目标 tip 指向社区中心。
-    const goal = p.diary_read && !p.stage_seen ? this.t("task.go-hall") : (this.state.world.goal || "");
+    // 目标 tip 三阶段：读过练习本指向社区中心；到了社区中心引导打开任务面板；之后恢复服务端引导。
+    let goal;
+    if (!p.diary_read) goal = this.state.world.goal || "";
+    else if (!p.stage_seen) goal = this.t("task.go-hall");
+    else if (!this.taskPanelSeen && !p.ending) goal = this.t("task.open-panel");
+    else goal = this.state.world.goal || "";
     objective.textContent = goal ? "目标 · " + (this.tr(goal) || goal) : "";
     objective.hidden = !goal;
     const clues = $("clue-list");
@@ -2602,6 +2609,10 @@ class App {
     panel.hidden = !panel.hidden;
     if (id === "settings-panel" && !panel.hidden) this.renderSettings();
     if (id === "map-panel" && !panel.hidden) this.renderMap();
+    if (id === "task-panel" && !panel.hidden && !this.taskPanelSeen) {
+      this.taskPanelSeen = true;
+      try { localStorage.setItem("apple-town-task-seen", "1"); } catch (e) {}
+    }
     if (!panel.hidden) document.exitPointerLock?.();
   }
 
