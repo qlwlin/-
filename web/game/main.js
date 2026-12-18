@@ -1569,6 +1569,14 @@ class App {
        text: "story.intro-6", sfx: function() { this.playSfx("chime"); }},
     ];
   }
+  // 从设置重播开场空镜：播完淡黑一次把镜头交还给角色，不碰存档与信纸流程。
+  async replayIntro() {
+    if (this.transition) return;
+    await this.playStory(this.introShots());
+    await this.fadeTo(1, 700);
+    this.lastLook = null;
+    await this.fadeTo(0, 700);
+  }
   // 放卡之夜机位：二楼地板高度从导航取；床在房间左侧深处（约 -0.9, 1.5）。
   nightShots() {
     const gy = this.nav?.elevation(1.2, 1.2) ?? 3.56;
@@ -2002,6 +2010,11 @@ class App {
       this.prefs.cam = button.dataset.cam;
       this.dist = {near:2.4, mid:3.6, far:5.2}[this.prefs.cam];
       this.savePrefs(); this.renderSettings();
+    };
+    // 想再看一遍开场：从设置里重播空镜，播完淡回游戏，不动存档。
+    $("replay-intro").onclick = () => {
+      $("settings-panel").hidden = true;
+      this.replayIntro();
     };
     const setVolume = value => {
       this.prefs.volume = clamp(Math.round(value * 100) / 100, 0, 1);
