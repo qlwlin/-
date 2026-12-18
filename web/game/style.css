@@ -62,6 +62,17 @@ h1,h2,h3{font-weight:600;margin:.4em 0}
 .hud-menu{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .hud-menu button{font-size:11px;padding:6px 10px;background:#252f2ac0;color:#d7cdb1;border-color:#7f8068}
 .hint{position:absolute;bottom:72px;left:50%;transform:translateX(-50%);color:#cfc7ac;background:#1c2824a0;font-size:11px;padding:4px 14px;border-radius:12px;white-space:nowrap;pointer-events:none}
+.objective{position:absolute;top:84px;left:50%;transform:translateX(-50%);max-width:min(560px,86vw);color:#f2ecd8;background:#1c2824d9;border-left:3px solid var(--wine);padding:6px 16px;font-size:12px;letter-spacing:.5px;text-align:center;border-radius:2px;pointer-events:none}
+.letter{position:absolute;inset:0;background:#121917ee;display:grid;place-items:center;z-index:30}
+.letter .paper{width:min(480px,90vw);background:#efe4cc;color:#3b352c;padding:30px 32px;border:1px solid #c9b892;box-shadow:0 18px 60px #000a;font-family:"SimSun",serif;line-height:1.9}
+.letter .letter-kicker{font-size:10px;letter-spacing:3px;color:#8c4c42;margin-bottom:14px}
+.letter h2{font-size:18px;margin-bottom:8px}
+.letter p{font-size:14px;margin:10px 0}
+.letter .sign{text-align:right;color:#6b5f4c}
+.letter button{margin-top:18px;width:100%;padding:10px;background:#8c4c42;color:#f6efdc;border:0;font-size:14px;cursor:pointer}
+.fade{position:absolute;inset:0;background:#0a0f0d;opacity:0;pointer-events:none;transition:opacity .3s linear;z-index:45}
+.subtitle{position:absolute;bottom:118px;left:50%;transform:translateX(-50%);max-width:min(560px,86vw);color:#f2ecd8;background:#1c2824d9;border-left:3px solid var(--wine);padding:6px 18px;font-size:13px;font-family:"SimSun",serif;letter-spacing:1px;text-align:center;border-radius:2px;opacity:0;transition:opacity .45s;pointer-events:none;z-index:20}
+.subtitle.show{opacity:1}
 .interact{position:absolute;bottom:114px;left:50%;transform:translateX(-50%);background:#e0d5b9;color:#41403a;border:2px solid #8c4c42;font-size:14px;padding:8px 22px;box-shadow:4px 4px 0 #17211f88}
 .hold{position:absolute;bottom:100px;left:50%;transform:translateX(-50%);width:180px;height:8px;background:#1c2824cc;border:1px solid #b4a986}
 .hold span{display:block;height:100%;width:0;background:var(--wine)}
@@ -87,6 +98,7 @@ h1,h2,h3{font-weight:600;margin:.4em 0}
 .tasks button#task-toggle{border:0;background:transparent;display:flex;justify-content:space-between;width:100%;font-weight:600;color:var(--wine)}
 #current-goal{background:var(--paper2);padding:8px 10px;border-left:3px solid var(--forest);font-size:13px;margin:10px 0}
 #task-list div{font-size:12px;padding:4px 0;border-bottom:1px dashed var(--line)}
+#task-list .task-big{font-size:13px;font-weight:600;color:var(--wine);border-bottom:1px solid var(--line)}
 #task-list .done{color:#7d735d;text-decoration:line-through}
 #clue-list div{font-size:12px;color:#4a5c50;padding:3px 0}
 #journal{width:100%;font:inherit;padding:6px;border:1px solid var(--line);background:#f4ecd8}
@@ -106,7 +118,9 @@ h1,h2,h3{font-weight:600;margin:.4em 0}
 #bind-list{display:grid;grid-template-columns:1fr 1fr;gap:4px;font-size:12px}
 #bind-list button{padding:3px 8px;font-size:12px}
 .chat{bottom:90px;left:50%;transform:translateX(-50%);width:min(460px,90vw)}
-.chat .panel-head{justify-content:flex-end}
+.chat .panel-head{justify-content:space-between}
+.chat .panel-head h2{font-size:14px;margin:0;color:var(--wine)}
+.chat .panel-head button{font-size:18px;line-height:1;padding:0 6px}
 #chat-log{max-height:180px;overflow:auto;font-size:13px}
 #chat-log p{margin:6px 0}
 #chat-log b{color:var(--wine)}
@@ -116,11 +130,34 @@ h1,h2,h3{font-weight:600;margin:.4em 0}
 #chat-input{flex:1;font:inherit;padding:8px;border:1px solid var(--line);background:#f4ecd8}
 .save-status{position:absolute;bottom:14px;right:18px;color:#cfc7ac;font-size:11px;text-shadow:1px 1px 0 #16211d}
 .restart{position:absolute;bottom:14px;right:110px;background:var(--wine);color:#f2ead2;border-color:#6f3a32}
-.cinema{position:absolute;inset:0;background:#0c1210d9;display:grid;place-content:center;text-align:center;pointer-events:none}
-.cinema p{color:#f0e7cd;font-family:"SimSun",serif;font-size:19px;letter-spacing:3px;max-width:620px;line-height:2;text-shadow:2px 2px 0 #0a0f0d}
-#cinema-progress{position:absolute;bottom:40px;left:50%;transform:translateX(-50%);width:240px;height:4px;background:#f0e7cd33}
+/* 剧情过场：上下黑边 + 落在下黑边里的大字幕，画面本身保持可见。 */
+.cinema{position:absolute;inset:0;background:transparent;pointer-events:none}
+.cinema::before,.cinema::after{content:"";position:absolute;left:0;right:0;background:#06090c}
+.cinema::before{top:0;height:9%}
+.cinema::after{bottom:0;height:16%}
+.cinema p{position:absolute;left:50%;bottom:2.4%;transform:translateX(-50%);width:min(92%,900px);color:#f6efdb;font-family:"SimSun",serif;font-size:20px;letter-spacing:3px;text-align:center;line-height:1.7;z-index:1}
+#cinema-progress{position:absolute;bottom:1%;left:50%;transform:translateX(-50%);width:200px;height:3px;background:#f0e7cd33;z-index:1}
+/* 过场期间淡出 HUD，只留画面与字幕。 */
+body.cinema-on .hud-top,body.cinema-on .hotbar,body.cinema-on .objective,body.cinema-on .subtitle,body.cinema-on #hint{opacity:0;pointer-events:none;transition:opacity .25s}
 #cinema-progress::after{content:"";display:block;height:100%;background:#d4a16c;width:var(--shot,0)}
 .night-vignette{position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 180px 60px #06090cd0}
+/* 诺拉的立体练习本：全屏纸书层，比渐黑层低一级，进出都从黑里淡入淡出。 */
+#book-root{position:absolute;inset:0;z-index:44;cursor:pointer;user-select:none;-webkit-user-select:none}
+#book-root[hidden]{display:none}
+body.book-on .hud-top,body.book-on .hotbar,body.book-on .objective,body.book-on .subtitle,body.book-on #hint,
+body.book-on #interact,body.book-on #carry-status,body.book-on #hold-progress,body.book-on #dialogue,
+body.book-on #night-vignette,body.book-on #game-error,body.book-on #save-status{opacity:0;pointer-events:none;transition:opacity .3s}
+#book-title{position:absolute;top:20px;left:50%;transform:translateX(-50%);color:#e9dcbd;letter-spacing:6px;font-size:14px;font-family:"SimSun",serif;opacity:.72;z-index:2;pointer-events:none}
+#book-caption{position:absolute;bottom:64px;left:50%;transform:translateX(-50%);max-width:min(640px,88vw);background:#ead9b3;color:#3a2c1a;font-family:"Segoe Print","Microsoft YaHei";font-size:15px;line-height:1.6;padding:10px 24px;border-radius:3px;border-left:3px solid #8c3232;box-shadow:0 6px 22px #0009;opacity:0;transition:opacity .45s;text-align:center;z-index:2;pointer-events:none}
+#book-caption.show{opacity:1}
+.book-arrow{position:absolute;top:50%;transform:translateY(-50%);width:54px;height:76px;font-size:34px;line-height:1;color:#f2e8d4;background:#1c2824bd;border:1px solid #d4a16c55;border-radius:10px;z-index:3;cursor:pointer;transition:opacity .25s,background .2s}
+.book-arrow:hover{background:#2c3a33d0}
+.book-arrow:disabled{opacity:.12;cursor:default}
+#book-prev{left:2.5%}
+#book-next{right:2.5%}
+#book-close{position:absolute;top:16px;right:20px;padding:7px 16px;font-size:13px;letter-spacing:2px;color:#f2e8d4;background:#1c2824bd;border:1px solid #d4a16c55;border-radius:8px;z-index:3;cursor:pointer}
+#book-close:hover{background:#5d2733cc}
+#book-hint{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);color:#f2e8d480;font-size:12px;letter-spacing:1px;z-index:2;pointer-events:none}
 /* 弹窗 */
 dialog{border:0;padding:0;background:transparent;max-width:none}
 dialog::backdrop{background:#10181588}

@@ -62,6 +62,12 @@ RESIDENTS = {
     "ada": ("艾达", ["线在还书车下面那格。颜料？我找找。", "手工类的旧杂志我都给她留着了。", "书籍最能陶冶情操，你说是吧。"]),
     "gwen": ("格温", ["袜子随便挑，线也随便。先把针穿上。", "缝歪了也没事，木偶不看这个。", "我这儿还剩点红布头，你要不要？"]),
 }
+# 镇上的人随口给出的线索：第一次搭话时记进清单，和诺拉的谈话、练习本互为补充。
+RESIDENT_CLUES = {
+    "rose": "萝丝：诺拉的本子从不离手，她大概在写一场雪夜的木偶戏。",
+    "hank": "汉克：她什么都不要，只想要一个能立起来的背景，纸板就够。",
+    "ada": "艾达：手工旧杂志都给她留着，缝木偶的步骤就写在里头。",
+}
 
 
 class RuleError(Exception):
@@ -190,14 +196,14 @@ NORA_TOWN_LABEL = {"square": "广场", "park": "公园", "flower": "花店"}
 def new_game(alias=""):
     return dict(schema=VERSION, story="puppet", alias=alias, scene="town",
                 position=list(TOWN_START), phase="morning", inventory={}, carrying=None,
-                glasses=False, picked=[], met_nora=False, clues=[], journal="", chat=[], ground=[],
+                glasses=False, picked=[], met_nora=False, stage_seen=False, diary_read=False, clues=[], journal="", chat=[], ground=[],
                 prepared=dict(puppets=False, backdrop=False, curtain=False, lights=False, cookies=False),
                 puppet_count=0, sew_step=0, light_repairs=0, bake_step=0, oven_at=None,
                 card_step=0, cover=None, card_placed=False, ending=False, cutscene_at=None,
                 decorations={}, watered=[], books={}, talks={}, outfit=None, carousel_at=None,
                 horse=None, hiding=None, night_entered_at=None, guard_at=None, noise=None,
                 hold_at=None, hold_noise=None, detected=0, last_move=0,
-                message="在老橡树旁醒来了。给白天的自己取一个化名，再沿小路走向小镇。", speaker="旁白", emotion="平静")
+                message="十二月的第一封信寄到了最北边的工坊：花店的女主人替九岁的诺拉，求一场木偶戏。圣诞老人戴上旧墨镜，装作新邻居，走进了苹果镇。先给白天的自己取一个名字吧。", speaker="旁白", emotion="平静")
 
 
 def migrate(progress, alias):
@@ -506,22 +512,28 @@ def detect(p, now):
 
 def goal(p):
     if not p["alias"]:
-        return "先给白天的自己取一个化名"
+        return "先给白天的自己取一个名字"
     if "glasses" not in p["picked"] and p["scene"] == "town":
         if p["position"][1] < 24:
-            return "先走回公园，捡起路上的旧墨镜"
-        return "沿小路走向小镇，捡起路上的墨镜"
+            return "走回公园，捡起台阶上那副旧墨镜"
+        return "沿小路走进小镇，捡起台阶上的旧墨镜"
     if not p["glasses"] and not p["ending"]:
-        return "手动戴上墨镜，三个孩子才会散开"
-    if not p["met_nora"]:
-        return "找到诺拉，问问她在写什么"
+        return "戴上墨镜，孩子们才认不出你"
+    # 读过练习本又自己走到社区中心的玩家，别再指回诺拉的房间。
+    if not p["met_nora"] and not p.get("stage_seen"):
+        return "去诺拉房间翻翻她的练习本，找点线索"
     if p["ending"]:
-        return "演出结束了，去听听居民的收尾话"
+        return "演出结束了，去听听居民们说什么"
     if p["phase"] == "night":
-        return "原路回烟囱，离开房子" if p["card_placed"] else "进花店后门，把邀请卡放到诺拉床头"
+        return "原路回烟囱，离开房子" if p["card_placed"] else "把贺卡轻轻放在诺拉床头"
     if p["phase"] == "dusk":
         return "回花店，写一张邀请卡"
-    return "她想演一个木偶戏 · 悄悄准备舞台和点心"
+    steps = [("puppets", "缝三只木偶"), ("backdrop", "挂上舞台背景"),
+             ("curtain", "缝一条布帘"), ("lights", "把旧灯串点亮"), ("cookies", "烤一点圣诞点心")]
+    left = [label for key, label in steps if not p["prepared"][key]]
+    if len(left) == len(steps):
+        return "去社区中心看看 · 那里好像很适合完成诺拉的愿望"
+    return "把舞台一点点搭起来 · 还差「" + left[0] + "」"
 
 
 def settle(p):
@@ -603,7 +615,7 @@ def advance(p):
         p["phase"] = "afternoon"
     if all(p["prepared"].values()) and p["phase"] in ("morning", "afternoon"):
         p["phase"] = "dusk"
-        say(p, "五件事都准备好了。天色转成黄昏，去花店写一张邀请卡。")
+        say(p, "五件事都准备好了。诺拉小声问：「这些都是你做的？……那，能演给我看吗？」天色转成黄昏，去花店写一张邀请卡。")
 
 
 def fallback(text):
@@ -673,9 +685,11 @@ def chat(p, text, ai=None):
         reply = fallback("故事" if first else text)
     if first:
         p["met_nora"] = True
-        clue = "诺拉在写圣诞老人的木偶戏，社区中心的舞台还空着。"
+        clue = "诺拉：我在写一个木偶戏，圣诞老人给每个小孩送礼物。可社区中心的舞台还空着。"
         if clue not in p["clues"]:
             p["clues"].append(clue)
+        # 她不知道你是圣诞老人，只把你当成新搬来的邻居。
+        reply = "你就是新搬来的那个邻居吧？我叫诺拉。" + reply
     p["chat"] = (p["chat"] + [{"role": "user", "content": text}, {"role": "assistant", "content": reply}])[-40:]
     p["chat_turns"] = p.get("chat_turns", 0) + 1
     if p["chat_turns"] % 5 == 0:
@@ -870,6 +884,11 @@ def act(p, data, ai=None, now=None):
         if obj["dest"] == "night_home":
             p["night_entered_at"] = p.get("night_entered_at") or now
         p["talks"] = {}
+        # 第一次走进社区中心，看见那座空舞台：新手引导到这里结束，任务面板正式解锁。
+        if obj["dest"] == "community" and not p.get("stage_seen"):
+            p["stage_seen"] = True
+            say(p, "舞台空着，台口只剩下幕杆和几个挂点。这样的地方，正好摆得下诺拉想要的那出戏。", "旁白")
+            return
         say(p, SCENES[p["scene"]]["name"] + "。")
         return
     if kind == "painting" and key.startswith("save"):
@@ -904,7 +923,11 @@ def act(p, data, ai=None, now=None):
     elif key == "diary":
         if "舞台草图 · 诺拉的练习本" not in p["clues"]:
             p["clues"].append("舞台草图 · 诺拉的练习本")
-        say(p, "彩图里：红布帘，纸板山和小屋，左右两处暖黄灯。一只歪歪的袜子木偶画在旁边。", "诺拉的练习本")
+        if not p.get("diary_read"):
+            p["diary_read"] = True
+            say(p, "本子里画满了舞台草图：袜子木偶、纸板山、两串灯、饼干，还有一张没写完的邀请卡。去社区中心，照着本子把它们一样样做出来吧。", "诺拉的练习本")
+        else:
+            say(p, "草图还摊在这一页。清单进了任务栏，做完一件就能勾掉一件。", "诺拉的练习本")
     elif key == "cardboard":
         need("cardboard" not in p["picked"], "纸箱已经拿走了。")
         carry(p, "cardboard")
@@ -1074,6 +1097,10 @@ def resident(p, key):
     p["talks"][key] = count + 1
     index = 2 if p["ending"] else 1 if any(p["prepared"].values()) else 0
     say(p, lines[index] if count < 2 else "他好像正忙着。", name)
+    # 镇上的人随口提一句，聊过就记进「摘录的线索」，凑齐诺拉想要的东西。
+    clue = RESIDENT_CLUES.get(key)
+    if clue and count == 0 and clue not in p["clues"]:
+        p["clues"].append(clue)
 
 
 def baking(p, key, now):

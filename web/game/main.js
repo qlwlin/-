@@ -13,6 +13,19 @@ const JUMP_SPEED = 5.1;
 const GRAVITY = 15;
 // 实体化的门槛：图书馆与面包房之间通往广场的豁口矮栏，走路过不去，跳起来才能越过。
 const THRESHOLDS = [{x1: 11.72, y1: -1.15, x2: 12.28, y2: 0.65, h: 0.44}];
+// 衔接动画用的门扇网格名：镇上各建筑的外门 + 各室内场景的回门。
+const DOOR_MESHES = {
+  town: {flower:["FS_door_mul"], bakery:["Bakery_doorx_leaf"], workshop:["RowS_01_door_leaf"], library:["Library_doorleafx"], community:["Hall_Door"]},
+  flower: {out:["Shop_Door_Glass"]},
+  bakery: {out:["Shop_Door_Glass.001"]},
+  workshop: {out:["Front_Door_Leaf.001"]},
+  library: {out:["Front_Door_Leaf"]},
+  community: {out:["Hall_Door_Leaf"]},
+};
+// 衔接动画的音效与字幕：按到达场景 / 新时段取文案。
+const ARRIVE_SUBTITLES = {town:"subtitle.back-town", flower:"subtitle.arrive-flower", bakery:"subtitle.arrive-bakery", workshop:"subtitle.arrive-workshop", library:"subtitle.arrive-library", community:"subtitle.arrive-community"};
+const PHASE_SUBTITLES = {afternoon:"subtitle.phase-afternoon", dusk:"subtitle.phase-dusk", night:"subtitle.phase-night", christmas:"subtitle.phase-christmas"};
+// 放卡之夜的两镜机位在 nightShots() 里按二楼地板高度动态生成（见 playStory 附近）。
 const DEFAULT_BINDS = {up:"KeyW",down:"KeyS",left:"KeyA",right:"KeyD",jump:"Space",sprint:"ShiftLeft",pickup:"KeyE",talk:"KeyF",tasks:"KeyV",map:"KeyM",settings:"KeyC",hide:"KeyH",slot1:"F1",slot2:"F2",slot3:"F3",slot4:"F4",slot5:"F5",slot6:"F6"};
 DEFAULT_BINDS.view = "KeyB";
 const BIND_ORDER = Object.keys(DEFAULT_BINDS);
@@ -25,8 +38,8 @@ const GUARDS = {
   night_home: {name:"芬恩", radius:3.6, sweep:[[3.0,2.8],[3.0,-2.2]], period:12, delay:2},
 };
 const CINEMA_LINES = [
-  "诺拉推开社区中心的门，看见搭好的舞台，高兴地跳了起来。",
-  "圣诞老人听见孩子说想要什么，背着袋子越过山和小屋，把礼物送到每个孩子手里。",
+  "第二天早上，诺拉在门口捡到一张贺卡。",
+  "她跑进社区中心，看见搭好的舞台，高兴地跳了起来。",
   "观众席上是父母、汉克、艾达、格温和三个孩子。诺拉从幕布后探出头，鞠了一躬。",
 ];
 
@@ -140,6 +153,9 @@ class App {
     this.prefs = this.loadPrefs();
     this.state = null;
     this.busy = false;
+    // 任务面板的新任务提示只弹一次：打开过面板就记住（本地记录，换设备重弹一次无妨）。
+    this.taskPanelSeen = false;
+    try { this.taskPanelSeen = localStorage.getItem("apple-town-task-seen") === "1"; } catch (e) {}
     this.keys = new Set();
     // 音乐默认开着；浏览器要求先有用户操作，所以真正出声要等第一次点击（登录按钮、开锁画面等）。
     // 关掉过声音的账号按保存的偏好恢复成静音。
@@ -177,6 +193,9 @@ class App {
     this.holdStart = 0;
     this.route = []; this.goal = null;
     this.currentMap = null; this.currentLevel = 0;
+    // 衔接小动画：transition 为真时移动与常规运镜都暂停，交给动画器。
+    this.transition = false; this.descended = false; this.curtains = null;
+    this.stageCast = null; this.stageLights = null; this.stageNora = null; this.lastLook = null;
     this.setupGameUI();
     this.applyI18n();
     // 浏览器的自动播放限制：页面要有一次点击或按键才允许出声。这里等第一次操作后补上音乐。
@@ -509,6 +528,7 @@ class App {
 
   async switchScene(sceneId, position) {
     const info = this.state.world.scenes[sceneId];
+    this.releaseStageCast();
     if (this.currentMap === info.map) {
       this.currentLevel = info.level;
       this.setNav(info, position);
@@ -539,12 +559,20 @@ class App {
     if (info.map !== "town") this.pitch = Math.max(.04, this.pitch);
     const stairFloor = info.map === "flower" && info.level === 0;
     this.nav = new Navigation(this.currentData.levels[info.level], stairFloor ? .42 : 1.8);
+    // 环路路缘石：从导航数据里带上，用来挡住直接横跨路缘的移动。
+    this.curbs = this.currentData.levels[info.level].curbs || [];
     this.position = position.slice();
     const spot = this.standNear(position);
     if (spot) this.position = spot;
     this.foot = this.nav.elevation(...this.position) ?? 0;
     this.route = []; this.goal = null;
     this.lightScene(info);
+    // 开场降落：第一次站在小镇上（且已取化名）时，镜头从上空缓缓落下来。
+    this.curtains = null;
+    if (info.map === "town" && !this.descended && this.state?.progress?.alias) {
+      this.descended = true;
+      this.descend();
+    }
   }
 
   // 存档点若落在实体格里（碰撞网格更新过），就近落到能站的一格，别让人一进来就动不了。
@@ -658,7 +686,11 @@ class App {
       this.markers.forEach(marker => { this.scene.remove(marker.group); marker.dispose(); });
       this.markers.clear();
     }
-    if (initial || previous?.progress?.phase !== p.phase) this.lightScene(info);
+    if (initial || previous?.progress?.phase !== p.phase) {
+      this.lightScene(info);
+      // 同一场景里时段变了（上午→黄昏等）：来一次"时间流过"的暗场呼吸。
+      if (!initial && previous && previous.progress.scene === p.scene) this.phaseShift(p.phase);
+    }
     this.syncMarkers(state.world.objects);
     if (this.carriedId !== p.carrying) {
       this.carriedProp?.removeFromParent();
@@ -680,10 +712,31 @@ class App {
     this.updateMusic();
     if (previous && p.detected > previous.progress.detected) $("warning-dialog").showModal();
     $("warning-ok").onclick = () => $("warning-dialog").close();
-    if (p.cutscene_at && !p.ending) this.cinema = {start:p.cutscene_at};
-    else if (p.ending) { this.cinema = null; $("cinema").hidden = true; }
+    if (p.cutscene_at && !p.ending) { this.cinema = {start:p.cutscene_at}; this.spawnAudience(); }
+    else if (p.ending) { this.cinema = null; $("cinema").hidden = true; this.releaseStageCast(); }
     $("save-status").textContent = this.state.updated_at ? "" : "";
-    if (!p.alias && !this.aliasShown) { this.aliasShown = true; $("alias-dialog").showModal(); }
+    // 新故事收完信、取完化名后，从上空降落进小镇。
+    if (previous && !previous.progress.alias && p.alias && !this.descended && p.scene === "town" && this.currentMap === "town") {
+      this.descended = true;
+      this.descend();
+    }
+    // 放卡之夜：贺卡放上床头柜后，来一段两镜剧情过场。
+    if (previous && !previous.progress.card_placed && p.card_placed && p.scene === "night_home") this.playStory(this.nightShots(), {night:true});
+    if (!p.alias && !this.aliasShown) {
+      this.aliasShown = true;
+      // 新故事先进一段开场空镜（小镇 → 花店窗 → 社区中心），再读萝丝代写的那封信。
+      if (!this.letterShown) {
+        this.letterShown = true;
+        // 空镜播完先压黑，再让信浮出来，避免黑边一收信纸就“跳”到眼前。
+        this.playStory(this.introShots()).then(async () => {
+          await this.fadeTo(1, 900);
+          $("letter").hidden = false;
+          await this.sleep(260);
+          await this.fadeTo(0, 1100);
+        });
+      }
+      else $("alias-dialog").showModal();
+    }
     $("restart").hidden = !p.ending;
   }
 
@@ -815,13 +868,49 @@ class App {
     $("current-goal").textContent = this.tr(this.state.world.goal) || this.state.world.goal;
     const list = $("task-list");
     list.replaceChildren();
-    const modules = [["puppets","三只木偶"],["backdrop","舞台背景"],["curtain","布帘"],["lights","灯串"],["cookies","圣诞点心"]];
-    for (const [key, label] of modules) {
+    // 大任务常驻置顶：整场故事就是给诺拉送一份礼物。
+    const big = document.createElement("div");
+    big.className = "task-big" + (p.card_placed || p.ending ? " done" : "");
+    const bigText = this.t("task.big");
+    big.textContent = bigText === "task.big" ? "给小女孩送礼物" : bigText;
+    list.append(big);
+    const modules = [["puppets","缝三只木偶，一只给圣诞老人，两只给孩子"],["backdrop","挂上舞台的背景，让雪夜有地方落"],["curtain","缝一条布帘，等它拉开"],["lights","把旧灯串点亮"],["cookies","烤一点圣诞点心，放在台口"]];
+    // 新手引导还没走到社区中心：清单先不展开，只留一行提示。
+    // 翻过诺拉的练习本也算解锁——她把要做的事都写进去了。
+    // 老存档没有 stage_seen 字段，只要已经动过手或过了上午，就当作已解锁。
+    const unlocked = !!p.diary_read || !!p.stage_seen || Object.values(p.prepared || {}).some(Boolean) || p.phase !== "morning";
+    if (!unlocked) {
       const row = document.createElement("div");
-      row.textContent = this.tr("task." + key) || label;
-      row.className = p.prepared[key] ? "done" : "";
+      row.className = "muted";
+      const locked = this.t("task.locked");
+      row.textContent = locked === "task.locked" ? "先跟着指引走 · 到社区中心再说布置的事" : locked;
       list.append(row);
+    } else {
+      for (const [key, label] of modules) {
+        const row = document.createElement("div");
+        const text = this.t("task." + key);
+        row.textContent = text === "task." + key ? label : text;
+        row.className = p.prepared[key] ? "done" : "";
+        list.append(row);
+      }
+      // 五件都做好之后，清单最后才出现「送贺卡」这一条。
+      if (modules.every(([key]) => p.prepared[key]) || ["dusk","night"].includes(p.phase) || p.ending) {
+        const row = document.createElement("div");
+        const card = this.t("task.card");
+        row.textContent = card === "task.card" ? "把贺卡送到诺拉手里" : card;
+        row.className = (p.card_placed || p.ending) ? "done" : "";
+        list.append(row);
+      }
     }
+    const objective = $("objective");
+    // 目标 tip 三阶段：读过练习本指向社区中心；到了社区中心引导打开任务面板；之后恢复服务端引导。
+    let goal;
+    if (!p.diary_read) goal = this.state.world.goal || "";
+    else if (!p.stage_seen) goal = this.t("task.go-hall");
+    else if (!this.taskPanelSeen && !p.ending) goal = this.t("task.open-panel");
+    else goal = this.state.world.goal || "";
+    objective.textContent = goal ? "目标 · " + (this.tr(goal) || goal) : "";
+    objective.hidden = !goal;
     const clues = $("clue-list");
     clues.replaceChildren();
     for (const clue of p.clues || []) { const row = document.createElement("div"); row.textContent = this.tr(clue) || clue; clues.append(row); }
@@ -925,9 +1014,11 @@ class App {
     return rows;
   }
   prompt() {
+    const button = $("interact");
+    // 过场里不弹互动提示，免得压在黑边上。
+    if (this.transition || this.cinema) { button.hidden = true; this.holdCandidate = null; $("hold-progress").hidden = true; return; }
     const rows = this.candidates();
     const best = rows[0];
-    const button = $("interact");
     if (!best) { button.hidden = true; this.holdCandidate = null; $("hold-progress").hidden = true; return; }
     const obj = best.obj;
     if (obj.id === "dismount" || obj.id === "reindeer") {
@@ -954,8 +1045,10 @@ class App {
   }
   async interact() {
     const best = this.candidates()[0];
-    if (!best || this.busy || this.stairPending) return;
+    if (!best || this.busy || this.transition || this.stairPending) return;
     const obj = best.obj;
+    // 诺拉的练习本：纯客户端立体书，不走服务端动作。
+    if (obj.id === "diary") { this.openNotebook(); return; }
     if (obj.id === "dismount") return this.deerAction("dismount");
     if (obj.id === "reindeer") {
       if (this.jumpY || this.jumpVel) return;
@@ -982,7 +1075,7 @@ class App {
       } finally { this.stairPending = false; }
       return;
     }
-    if (obj.kind === "door") { await this.action("interact", {target:obj.id}); return; }
+    if (obj.kind === "door") { await this.enterDoor(obj); return; }
     if (obj.id === "carousel") {
       this.choose(this.t("choice.horse"), ["栗色小马","白色小马","灰色小马"].map(l => ({label:this.tr(l) || l, value:l})),
         value => this.action("interact", {target:"carousel", choice:value}));
@@ -996,7 +1089,7 @@ class App {
     if (obj.id.startsWith("save")) { this.openSave(obj); return; }
     if (obj.kind === "hide") { await this.action("interact", {target:obj.id}); return; }
     if (obj.kind === "npc") {
-      if (obj.id === "nora") { await this.action("interact", {target:"nora"}); $("chat-box").hidden = false; $("chat-input").focus(); return; }
+      if (obj.id === "nora") { await this.action("interact", {target:"nora"}); this.openChat(); return; }
       if (this.state.progress.scene === "town" && obj.id === "kids") { await this.action("interact", {target:"kids"}); return; }
       await this.action("interact", {target:obj.id});
       return;
@@ -1131,6 +1224,13 @@ class App {
     }
     return null;
   }
+  curbAt(x, y) {
+    if (this.state?.progress?.scene !== "town") return null;
+    for (const c of this.curbs || []) {
+      if (x >= c[0] && x <= c[2] && y >= c[1] && y <= c[3]) return c;
+    }
+    return null;
+  }
   entryBlocked(px, py) {
     if (this.riding) {
       const p = this.state.progress;
@@ -1146,6 +1246,9 @@ class App {
     const t = this.thresholdAt(px, py);
     // 只有跳得比门槛高才能越过；在地面时它和墙一样过不去。
     if (t && this.jumpY < t.h - 0.06) return true;
+    // 路缘石同理：直接走过不去；只要跳离地面就能迈过去（高过 0.9 米的算墙，跳也过不去）。
+    const c = this.curbAt(px, py);
+    if (c && (c[5] === 1 || this.jumpY < Math.min(c[4] - 0.06, 0.15))) return true;
     return this.walkable(px, py, this.foot) === null;
   }
   tryStep(dx, dy) {
@@ -1197,7 +1300,7 @@ class App {
   startJump() {
     if (this.riding || this.deerPending) return;
     // 只有踩在地面上才能起跳，空中不能二段跳；过场、旋转木马和场景未加载时也不响应。
-    if (!this.nav || this.jumpY > 0 || this.jumpVel) return;
+    if (!this.nav || this.transition || this.jumpY > 0 || this.jumpVel) return;
     if (this.state?.progress?.cutscene_at && !this.state?.progress?.ending) return;
     const ride = this.state?.progress?.carousel_at;
     if (ride && (Date.now() / 1000 - ride) < 7 && this.state.progress.scene === "town") return;
@@ -1206,7 +1309,7 @@ class App {
   updateMovement(dt) {
     if (this.stairPending || this.deerPending) return;
     // 走路不跟网络请求绑在一起。公网往返要几百毫秒，若用 busy 卡住，人就会一顿一顿，甚至完全迈不开步。
-    if (!this.nav || (this.state?.progress?.cutscene_at && !this.state?.progress?.ending)) return;
+    if (!this.nav || this.transition || (this.state?.progress?.cutscene_at && !this.state?.progress?.ending)) return;
     const locked = !!this.state?.world?.blocked;
     let moved = false;
     const direction = this.inputDirection();
@@ -1267,12 +1370,15 @@ class App {
       this.jumpY = Math.max(0, this.jumpY + this.jumpVel * dt);
       if (this.jumpY === 0) { this.jumpVel = 0; this.landingTime = .16; }
     }
-    // 落地时正好落在门槛里：推到最近的边外，避免站在门槛模型中间。
+    // 落地时正好落在门槛或高路缘石里：推到最近的边外，避免站在模型中间。
+    // 矮路缘石是可以踩着过的踏步，落地后不必把玩家弹回去，否则跳过去又被推回原处。
     if (!this.jumpY && !this.jumpVel) {
       const t = this.thresholdAt(...this.position);
-      if (t) {
+      const c = this.curbAt(...this.position);
+      const box = t ? [t.x1, t.y1, t.x2, t.y2] : (c && c[5] === 1 ? c : null);
+      if (box) {
         const [px, py] = this.position;
-        const gaps = [[px - t.x1, t.x1 - 0.03, py], [t.x2 - px, t.x2 + 0.03, py], [py - t.y1, px, t.y1 - 0.03], [t.y2 - py, px, t.y2 + 0.03]];
+        const gaps = [[px - box[0], box[0] - 0.03, py], [box[2] - px, box[2] + 0.03, py], [py - box[1], px, box[1] - 0.03], [box[3] - py, px, box[3] + 0.03]];
         gaps.sort((a, b) => a[0] - b[0]);
         this.position = [gaps[0][1], gaps[0][2]];
       }
@@ -1398,6 +1504,15 @@ class App {
   }
   updateCamera(dt) {
     if (!this.nav) return;
+    // 开场信纸还摊开着：镜头停在小镇上空，等收信后一起降下去。
+    const letter = $("letter");
+    if (letter && !letter.hidden) {
+      const pivotY = this.foot + 1.55;
+      const pivot = new THREE.Vector3(this.position[0], pivotY, -this.position[1]);
+      this.camera.position.set(pivot.x + 6.5, pivot.y + 22, pivot.z + 11);
+      this.camera.lookAt(pivot.x, pivot.y, pivot.z);
+      return;
+    }
     const first = this.firstPerson();
     const switched = this.wasFirst !== first;
     if (switched) this.resetComfortCamera();
@@ -1412,6 +1527,7 @@ class App {
     $("focus-dot").hidden = !(first && this.prefs.focusDot);
     $("shot-fade").hidden = !(cinema && this.prefs.comfort);
     if (cinema) { this.boomDistance = null; this.cineCamera(); return; }
+    if (this.transition) return;
     const ride = this.state?.progress?.carousel_at;
     const riding = ride && (Date.now() / 1000 - ride) < 7 && this.state.progress.scene === "town";
     if (riding) {
@@ -1507,7 +1623,32 @@ class App {
     $("cinema").hidden = false;
     $("cinema-text").textContent = this.tr(CINEMA_LINES[shot]) || CINEMA_LINES[shot];
     $("cinema-progress").style.setProperty("--shot", (shot + 1) * 33 + "%");
-    if (shot !== this.cineShot) { this.cineShot = shot; this.speakBlip(shot === 0 ? 470 : 260); }
+    if (shot !== this.cineShot) { this.cineShot = shot; this.speakBlip(shot === 0 ? 470 : 260); if (shot === 0) this.playSfx("curtain"); if (shot === 2) this.playSfx("applause"); }
+    // 第一镜开头：舞台幕布向两侧缓缓拉开，灯光同步亮起来。
+    if (shot === 0 && !this.curtains) this.curtains = this.findCurtains();
+    if (shot === 0 && this.curtains?.length) {
+      const e = Math.min(1, t / 3.4);
+      const ease = e * e * (3 - 2 * e);
+      this.curtains.forEach((c, i) => { c.position.x = c.userData.baseX + (i % 2 ? 1 : -1) * ease * 1.3; });
+    }
+    if (shot === 0 && t < 3.5) {
+      const e = Math.min(1, t / 3.5), s = e * e * (3 - 2 * e);
+      this.stageLights?.forEach(l => { if (l.userData.baseI != null) l.intensity = l.userData.baseI * (1 + .9 * s); });
+    }
+    // 从第一镜结尾起，观众席轻轻欢跳。
+    if (this.stageCast && t > 8) {
+      for (const entry of this.stageCast) {
+        if (entry === this.stageNora) continue;
+        const b = Math.abs(Math.sin(entry.phase + (t - 8) * 4.6));
+        if (entry.jumpBase == null) entry.jumpBase = entry.group.position.y;
+        entry.group.position.y = entry.jumpBase + b * .17;
+      }
+    }
+    // 第三镜：诺拉从幕布后探身鞠躬。
+    if (shot === 2 && this.stageNora) {
+      const bt = clamp((t - 29.5) / 2.2, 0, 1);
+      this.stageNora.group.rotation.x = Math.sin(bt * Math.PI) * .5;
+    }
     const positions = [
       [0, 4.2, -8.5, 0, 1.4, 2.6],
       [0, 2.6, 1.5, 0, 1.6, 3.6],
@@ -1518,8 +1659,719 @@ class App {
       const fromCut = Math.min(Math.abs(t), Math.abs(t - 12), Math.abs(t - 29));
       $("shot-fade").style.opacity = String(clamp(1 - fromCut / .25, 0, 1));
       this.camera.position.set(px, py, pz);
-    } else this.camera.position.lerp(new THREE.Vector3(px, py, pz), .06);
+    } else {
+      // 每镜加一点缓慢的呼吸式横移，让固定机位活起来。
+      const sway = [Math.sin(t * .5) * .4, Math.sin(t * .37) * .16, Math.cos(t * .43) * .4];
+      this.camera.position.lerp(new THREE.Vector3(px + sway[0], py + sway[1], pz + sway[2]), .06);
+    }
     this.camera.lookAt(lx, ly, lz);
+  }
+
+  // ---------- 衔接小动画 ----------
+  sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+  // 合成音效：门轴吱呀 / 淡出风声 / 时段钟声 / 降落风 / 幕布摩擦。跟随音量开关。
+  // ---------- 诺拉的立体练习本 ----------
+  // 走到练习本前按 E：渐黑切入独立书场景（接管渲染循环），自由翻页、纸片立牌、碎碎念，Esc 合上回游戏。
+  // 页面完成度来自任务进度：完成 = 蜡笔上色，未完成 = 铅笔线稿。
+  async openNotebook() {
+    if (this.transition || this.notebook) return;
+    this.transition = true;
+    try {
+      // 第一次翻开就算读过：服务端记下 diary_read，任务栏随之解锁（不等待，开书不被网络拖住）。
+      if (!this.state.progress.diary_read) this.action("interact", {target:"diary"});
+      this.playSfx("paper");
+      this.route = []; this.goal = null;
+      document.exitPointerLock?.();
+      await this.fadeTo(1, 520);
+      document.body.classList.add("book-on");
+      this.buildNotebook();
+      $("book-root").hidden = false;
+      this.fadeTo(0, 800);
+      const nb = this.notebook;
+      nb.book.rotation.y = -.5; nb.book.position.y = -.22; nb.book.scale.setScalar(.88);
+      await this.playTween(720, e => {
+        const s = e * e * (3 - 2 * e);
+        nb.book.rotation.y = -.5 * (1 - s);
+        nb.book.position.y = -.22 * (1 - s);
+        nb.book.scale.setScalar(.88 + .12 * s);
+      });
+      this.showPopups(nb.spread);
+      this.notebookCaption();
+      this.playSfx("mumble");
+    } finally { this.transition = false; }
+  }
+  buildNotebook() {
+    const lang = this.prefs.lang;
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x16121d);
+    const camera = new THREE.PerspectiveCamera(46, this.camera.aspect, .1, 30);
+    camera.position.set(0, 2.18, 2.35);
+    camera.lookAt(0, -.04, 0);
+    scene.add(new THREE.AmbientLight(0xfff1d8, 1.15));
+    const lamp = new THREE.PointLight(0xffd9a0, 26, 0, 2); lamp.position.set(1.2, 2.5, 1.9); scene.add(lamp);
+    const cool = new THREE.PointLight(0x8fa2c8, 9, 0, 2); cool.position.set(-2.2, 1.4, -1.6); scene.add(cool);
+    // 桌面与红绒布垫
+    const desk = new THREE.Mesh(new THREE.CircleGeometry(7, 40).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({color:0x3b2d24, roughness:1}));
+    scene.add(desk);
+    const cloth = new THREE.Mesh(new THREE.PlaneGeometry(4.7, 3.3).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({color:0x5d2733, roughness:1}));
+    cloth.position.y = .006; scene.add(cloth);
+    // 缓慢飘落的纸雪
+    const snowPos = new Float32Array(70 * 3);
+    for (let i = 0; i < 70; i++) { snowPos[i*3] = (Math.random()*2-1)*4.5; snowPos[i*3+1] = Math.random()*3; snowPos[i*3+2] = (Math.random()*2-1)*3; }
+    const snow = new THREE.Points(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(snowPos, 3)),
+      new THREE.PointsMaterial({color:0xf2ecd8, size:.02, transparent:true, opacity:.55, sizeAttenuation:true}));
+    scene.add(snow);
+
+    const book = new THREE.Group();
+    scene.add(book);
+    const W = 1.5, H = 1.02, pageY = .096;
+    // 封面换成薄盒，书有了看得见的壳厚；书脊垫在中间。
+    const coverMat = new THREE.MeshStandardMaterial({color:0x6e3434, roughness:.85});
+    const coverGeo = new THREE.BoxGeometry(W + .16, .035, H + .14);
+    const coverL = new THREE.Mesh(coverGeo, coverMat); coverL.position.set(-(W + .16) / 2, .018, 0);
+    const coverR = new THREE.Mesh(coverGeo, coverMat); coverR.position.set((W + .16) / 2, .018, 0);
+    const spine = new THREE.Mesh(new THREE.BoxGeometry(.14, .07, H + .14), coverMat); spine.position.y = .032;
+    book.add(coverL, coverR, spine);
+    // 两侧的页堆：一摞略缩小的纸页错开叠起，露出参差的纸边——书的厚度感。
+    const stackW = W - .05, stackH = H - .04;
+    const stackGeoL = bendPage(new THREE.PlaneGeometry(stackW, stackH).rotateX(-Math.PI / 2).translate(-stackW / 2, 0, 0));
+    const stackGeoR = bendPage(new THREE.PlaneGeometry(stackW, stackH).rotateX(-Math.PI / 2).translate(stackW / 2, 0, 0));
+    for (let i = 0; i < 11; i++) {
+      for (const [geo, sx] of [[stackGeoL, -1], [stackGeoR, 1]]) {
+        const tone = .88 + Math.random() * .14;
+        const sheet = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({color:new THREE.Color(.95 * tone, .87 * tone, .72 * tone), roughness:1}));
+        sheet.position.set(sx * Math.random() * .015, .04 + i * .0052, sx * Math.random() * .013);
+        sheet.rotation.y = (Math.random() - .5) * .05;
+        book.add(sheet);
+      }
+    }
+    // 左右内容页带拱面；书脊相接处平贴、页缘翘起，中央自然出现一道凹沟。
+    const leftGeo = bendPage(new THREE.PlaneGeometry(W, H).rotateX(-Math.PI / 2).translate(-W / 2, 0, 0));
+    const rightGeo = bendPage(new THREE.PlaneGeometry(W, H).rotateX(-Math.PI / 2).translate(W / 2, 0, 0));
+    const leftMat = new THREE.MeshStandardMaterial({roughness:.92});
+    const rightMat = new THREE.MeshStandardMaterial({roughness:.92});
+    const left = new THREE.Mesh(leftGeo, leftMat); left.position.y = pageY;
+    const right = new THREE.Mesh(rightGeo, rightMat); right.position.y = pageY;
+    book.add(left, right);
+    // 翻动页：正面贴当前右页，背面贴下一张左页；绕书脊旋转，抬升走过拱面。
+    const flipFront = new THREE.Mesh(rightGeo, new THREE.MeshStandardMaterial({roughness:.92}));
+    // 背面页反向拱：翻过去落地时刚好与左页的拱面同向贴合，不会钻到页面下面。
+    const flipBack = new THREE.Mesh(bendPage(new THREE.PlaneGeometry(W, H).rotateY(Math.PI).rotateX(-Math.PI / 2).translate(W / 2, 0, 0), -1), new THREE.MeshStandardMaterial({roughness:.92}));
+    flipBack.position.y = .004;
+    const flip = new THREE.Group();
+    flip.position.y = pageY + .007;
+    flip.add(flipFront, flipBack);
+    flip.visible = false;
+    book.add(flip);
+    // 合书用的平几何：拱面左页翻向右侧时会与右页的拱面交叉，换成平页抬高盖上去。
+    const leftFlatGeo = new THREE.PlaneGeometry(W, H).rotateX(-Math.PI / 2).translate(-W / 2, 0, 0);
+
+    const p = this.state.progress;
+    const nb = this.notebook = {
+      scene, camera, book, left, right, leftMat, rightMat, flip, snow,
+      coverL, pageY, spread:0, flipping:false, mouse:[0,0], leftFlatGeo, extraGeos:[leftFlatGeo],
+      flipFrontMat:flipFront.material, flipBackMat:flipBack.material, texCache:{}, popups:[],
+      pages:{
+        cover:{spread:0, side:0, done:true},
+        puppets:{spread:0, side:1, done:!!p.prepared.puppets},
+        stage:{spread:1, side:0, done:!!(p.prepared.backdrop && p.prepared.curtain)},
+        lights:{spread:1, side:1, done:!!p.prepared.lights},
+        cookies:{spread:2, side:0, done:!!p.prepared.cookies},
+        card:{spread:2, side:1, done:p.card_step >= 3},
+        end:{spread:3, side:0, done:true},
+        finale:{spread:3, side:1, done:!!p.ending},
+      },
+      spreads:[
+        {left:"cover", right:"puppets"},
+        {left:"stage", right:"lights"},
+        {left:"cookies", right:"card"},
+        {left:"end", right:"finale"},
+      ],
+    };
+    nb.tex = key => {
+      const meta = nb.pages[key];
+      const id = key + ":" + (meta.done ? 1 : 0) + ":" + meta.side;
+      if (!nb.texCache[id]) nb.texCache[id] = drawPageTexture(key, meta.done, meta.side, lang);
+      return nb.texCache[id];
+    };
+    leftMat.map = nb.tex("cover"); rightMat.map = nb.tex("puppets");
+    // 立体纸片：文字页（扉页/尾声）不放，其余每页一个立牌。
+    for (const key of ["puppets","stage","lights","cookies","card","finale"]) {
+      const meta = nb.pages[key];
+      const pop = makePopup(key, meta.done);
+      pop.position.set(meta.side ? .8 : -.8, pageY + .017, .18);
+      pop.userData.key = key;
+      pop.visible = false;
+      book.add(pop);
+      nb.popups.push(pop);
+    }
+    $("book-prev").disabled = true;
+    $("book-next").disabled = false;
+  }
+  showPopups(spread) {
+    const nb = this.notebook;
+    let index = 0;
+    for (const pop of nb.popups) {
+      const on = nb.pages[pop.userData.key].spread === spread;
+      pop.visible = on;
+      pop.userData.stand.rotation.x = -Math.PI / 2;
+      pop.scale.setScalar(.55);
+      if (!on) continue;
+      const delay = 160 * index++;
+      setTimeout(() => {
+        if (!this.notebook || !pop.visible) return;
+        this.playSfx("paper");
+        this.playTween(600, e => {
+          const s = e * e * (3 - 2 * e);
+          pop.userData.stand.rotation.x = -Math.PI / 2 + s * (Math.PI / 2 - .27);
+          pop.scale.setScalar(.55 + s * .45);
+        });
+      }, delay);
+    }
+  }
+  async flipNotebook(dir) {
+    const nb = this.notebook;
+    if (!nb || nb.flipping || this.transition) return;
+    const next = nb.spread + dir;
+    if (next < 0 || next >= nb.spreads.length) return;
+    nb.flipping = true;
+    this.playSfx("paper");
+    this.playSfx("mumble");
+    for (const pop of nb.popups) pop.visible = false;
+    if (dir > 0) {
+      nb.flipFrontMat.map = nb.tex(nb.spreads[nb.spread].right);
+      nb.flipBackMat.map = nb.tex(nb.spreads[next].left);
+    } else {
+      nb.flipFrontMat.map = nb.tex(nb.spreads[next].right);
+      nb.flipBackMat.map = nb.tex(nb.spreads[nb.spread].left);
+    }
+    nb.flipFrontMat.needsUpdate = nb.flipBackMat.needsUpdate = true;
+    nb.flip.visible = true;
+    const from = dir > 0 ? 0 : -Math.PI, to = dir > 0 ? -Math.PI : 0;
+    await this.playTween(680, eased => {
+      nb.flip.rotation.y = from + (to - from) * eased;
+      nb.flip.position.y = nb.pageY + .007 + Math.sin(Math.PI * eased) * .22;
+    });
+    nb.spread = next;
+    nb.leftMat.map = nb.tex(nb.spreads[next].left);
+    nb.rightMat.map = nb.tex(nb.spreads[next].right);
+    nb.leftMat.needsUpdate = nb.rightMat.needsUpdate = true;
+    nb.flip.visible = false;
+    $("book-prev").disabled = next <= 0;
+    $("book-next").disabled = next >= nb.spreads.length - 1;
+    this.notebookCaption();
+    this.showPopups(next);
+    nb.flipping = false;
+  }
+  // 当前跨页的碎碎念台词：优先完成页，未完成页念计划；字幕常驻到下次翻页。
+  notebookCaption() {
+    const nb = this.notebook;
+    const {left, right} = nb.spreads[nb.spread];
+    const pick = nb.pages[right].done ? right : (nb.pages[left].done ? left : right);
+    const cap = $("book-caption");
+    cap.textContent = this.t("book." + pick + (nb.pages[pick].done ? ".done" : ".plan"));
+    cap.classList.remove("show");
+    void cap.offsetWidth;
+    cap.classList.add("show");
+  }
+  notebookFrame(dt) {
+    const nb = this.notebook, t = performance.now() / 1000;
+    // 鼠标视差：书与镜头随指针轻轻偏转，像凑在灯下看本子。
+    nb.book.rotation.y += (nb.mouse[0] * .13 - nb.book.rotation.y) * Math.min(1, dt * 5);
+    nb.book.rotation.x += (nb.mouse[1] * .09 - nb.book.rotation.x) * Math.min(1, dt * 5);
+    for (const pop of nb.popups) if (pop.visible) pop.rotation.z = Math.sin(t * 1.7 + pop.userData.phase) * .05;
+    const pos = nb.snow.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      let y = pos.getY(i) - dt * .13;
+      if (y < -.25) y = 3;
+      pos.setY(i, y);
+    }
+    pos.needsUpdate = true;
+    this.renderer.render(nb.scene, nb.camera);
+  }
+  async closeNotebook() {
+    if (!this.notebook || this.transition) return;
+    const nb = this.notebook;
+    this.transition = true;
+    try {
+      this.playSfx("paper");
+      for (const pop of nb.popups) pop.visible = false;
+      $("book-caption").classList.remove("show");
+      // 合书：左页换成平几何抬高翻过去，封面再盖在最上层；书身轻轻立起一点。
+      nb.left.geometry = nb.leftFlatGeo;
+      await this.playTween(600, e => {
+        const s = e * e * (3 - 2 * e);
+        nb.left.rotation.y = -Math.PI * .95 * s;
+        nb.left.position.y = nb.pageY + .12 * s;
+        nb.coverL.rotation.y = -Math.PI * .99 * s;
+        nb.coverL.position.y = .018 + .27 * s;
+        nb.book.rotation.x = -.16 * s;
+      });
+      await this.fadeTo(1, 420);
+      this.disposeNotebook();
+      $("book-root").hidden = true;
+      document.body.classList.remove("book-on");
+      this.fadeTo(0, 760);
+      // 首次读完练习本：合上书时提醒任务栏解锁了。
+      if (!this.diaryTipShown && this.state.progress.diary_read && !this.state.progress.stage_seen) {
+        this.diaryTipShown = true;
+        this.showSubtitle("task.unlock-tip", 4600);
+      }
+    } finally { this.transition = false; }
+  }
+  disposeNotebook() {
+    (this.notebook.extraGeos || []).forEach(g => g.dispose());
+    this.notebook.scene.traverse(node => {
+      if (node.isMesh || node.isPoints) node.geometry.dispose();
+      const mats = Array.isArray(node.material) ? node.material : node.material ? [node.material] : [];
+      mats.forEach(m => { m.map?.dispose(); m.dispose(); });
+    });
+    this.notebook = null;
+  }
+  playSfx(kind) {
+    if (!this.musicOn) return;
+    try {
+      this.audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
+      this.audioCtx.resume?.();
+      const ctx = this.audioCtx, now = ctx.currentTime, vol = this.prefs.volume;
+      const tone = (type, freq, at, dur, gain, sweep) => {
+        const osc = ctx.createOscillator(), g = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now + at);
+        if (sweep) osc.frequency.exponentialRampToValueAtTime(sweep, now + at + dur);
+        g.gain.setValueAtTime(0.0001, now + at);
+        g.gain.linearRampToValueAtTime(gain * vol, now + at + Math.min(.05, dur / 3));
+        g.gain.exponentialRampToValueAtTime(.0001, now + at + dur);
+        osc.connect(g).connect(ctx.destination);
+        osc.start(now + at); osc.stop(now + at + dur + .02);
+      };
+      const noise = (dur, gain, freq, sweepTo, at = 0) => {
+        const len = Math.ceil(ctx.sampleRate * (dur + at + .05));
+        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+        const src = ctx.createBufferSource(); src.buffer = buf;
+        const bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.Q.value = 1.1;
+        bp.frequency.setValueAtTime(freq, now + at);
+        if (sweepTo) bp.frequency.exponentialRampToValueAtTime(sweepTo, now + at + dur);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now + at);
+        g.gain.linearRampToValueAtTime(gain * vol, now + at + dur * .3);
+        g.gain.exponentialRampToValueAtTime(.0001, now + at + dur);
+        src.connect(bp).connect(g).connect(ctx.destination);
+        src.start(now + at); src.stop(now + at + dur + .05);
+      };
+      if (kind === "door") { tone("sawtooth", 150, 0, .5, .045, 70); tone("sine", 80, .42, .18, .1, 55); }
+      else if (kind === "whoosh") noise(.45, .06, 900, 2600);
+      else if (kind === "bell") {
+        // 教堂钟：低频基音叠金属泛音，敲两下，尾音拖长。
+        const strike = at => {
+          tone("sine", 196, at, 3.4, .07);
+          tone("sine", 392, at, 2.6, .045);
+          tone("sine", 587, at, 1.9, .028);
+          tone("sine", 941, at, 1.2, .015);
+          noise(.18, .02, 2200, 1200, at);
+        };
+        strike(0); strike(2.5);
+      }
+      else if (kind === "chime") { tone("sine", 660, 0, 1.1, .06); tone("sine", 990, .18, 1.0, .045); tone("sine", 440, .02, 1.2, .035); }
+      else if (kind === "wind") noise(2.3, .08, 420, 950);
+      else if (kind === "curtain") noise(1.6, .05, 500, 1500);
+      else if (kind === "musicbox") [1319, 1568, 1976, 2637].forEach((f, i) => tone("sine", f, .1 + i * .24, 1.4, .045));
+      else if (kind === "paper") noise(.16, .04, 1800, 900);
+      else if (kind === "mumble") {
+        // 诺拉的碎碎念：动森式无意义音节，音高忽上忽下，像小孩自言自语。
+        const syllables = 3 + Math.floor(Math.random() * 4);
+        let at = 0;
+        for (let i = 0; i < syllables; i++) {
+          const base = 380 + Math.random() * 300, dur = .08 + Math.random() * .06;
+          tone("triangle", base, at, dur, .05, base * (.72 + Math.random() * .55));
+          if (Math.random() < .35) tone("sine", base * 2.1, at, dur * .7, .018);
+          at += dur + .04 + Math.random() * .05;
+        }
+      }
+      else if (kind === "applause") for (let i = 0; i < 18; i++) noise(.05, .035, 1400 + Math.random() * 900, 0, i * .09 + Math.random() * .04);
+    } catch {}
+  }
+  // 衔接字幕：淡入停留后自动收起。
+  showSubtitle(text, ms = 2200) {
+    const el = $("subtitle");
+    if (!el) return;
+    el.textContent = this.tr(text) || text;
+    el.classList.add("show");
+    clearTimeout(this.subT);
+    this.subT = setTimeout(() => el.classList.remove("show"), ms);
+  }
+  fadeTo(opacity, ms) {
+    const el = $("fade");
+    el.style.transitionDuration = ms + "ms";
+    el.style.opacity = opacity;
+    return this.sleep(ms + 40);
+  }
+  // requestAnimationFrame 驱动的补间；调用方自己负责 this.transition 的开关。
+  playTween(ms, frame) {
+    const t0 = performance.now();
+    return new Promise(resolve => {
+      const tick = now => {
+        const t = Math.min(1, (now - t0) / ms);
+        frame(t * t * (3 - 2 * t), t);
+        if (t < 1) requestAnimationFrame(tick);
+        else resolve();
+      };
+      requestAnimationFrame(tick);
+    });
+  }
+  findMesh(fragments) {
+    if (!fragments?.length || !this.currentModel) return null;
+    let found = null;
+    this.currentModel.traverse(node => {
+      if (found || !node.isMesh) return;
+      const name = node.name || "";
+      if (fragments.some(f => name === f || name.startsWith(f) || name.includes(f))) found = node;
+    });
+    return found;
+  }
+  findCurtains() {
+    const list = [];
+    this.currentModel?.traverse(node => {
+      if (node.isMesh && /curtain|drape|幕/i.test(node.name || "")) {
+        node.userData.baseX = node.position.x;
+        list.push(node);
+      }
+    });
+    return list.slice(0, 4);
+  }
+  // 绕门框铰链把门扇转开一个角度；镜头顺势向门口推近一点。
+  swingDoor(mesh, angle, ms) {
+    const box = new THREE.Box3().setFromObject(mesh);
+    const hinge = new THREE.Vector3(box.min.x, box.min.y, box.max.z);
+    const parent = mesh.parent;
+    const saved = {pos: mesh.position.clone(), quat: mesh.quaternion.clone()};
+    const wrapper = new THREE.Group();
+    wrapper.position.copy(hinge);
+    parent.add(wrapper);
+    wrapper.attach(mesh);
+    const spot = hinge.clone(); spot.y += 1.3;
+    return this.playTween(ms, t => {
+      wrapper.rotation.y = angle * t;
+      const dir = this.camera.position.clone().sub(spot);
+      if (dir.lengthSq() < .01) dir.set(.3, .4, 1.6);
+      dir.setLength(1.35);
+      this.camera.position.lerp(spot.clone().add(dir), .14);
+      this.camera.lookAt(hinge.x, hinge.y + 1.0, hinge.z);
+    }).then(() => ({
+      setAngle: a => { wrapper.rotation.y = a; },
+      restore: () => {
+        wrapper.remove(mesh);
+        parent.add(mesh);
+        mesh.position.copy(saved.pos);
+        mesh.quaternion.copy(saved.quat);
+        parent.remove(wrapper);
+      }
+    }));
+  }
+  // 进出门衔接：门扇转开 → 推镜 → 淡出 → 切场景 → 淡入。
+  // 服务端拒绝（比如没戴墨镜被孩子拦住）时把门悄悄关回去。
+  async enterDoor(obj) {
+    if (this.transition || !this.nav) return;
+    const from = this.state?.progress?.scene;
+    const mesh = this.findMesh(DOOR_MESHES[from]?.[obj.id]);
+    this.transition = true;
+    try {
+      this.playSfx("door");
+      const handle = mesh ? await this.swingDoor(mesh, 1.9, 640) : null;
+      // 模型里没有独立门扇时，用"穿门视角"：镜头顺着进门方向滑过门框。
+      if (!handle) {
+        const doorObj = this.state.world.objects.find(o => o.id === obj.id);
+        if (doorObj) await this.walkThrough(doorObj, 560);
+      }
+      this.playSfx("whoosh");
+      await this.fadeTo(1, 300);
+      await this.action("interact", {target: obj.id});
+      if (this.state?.progress?.scene !== from) {
+        await this.waitSceneReady(5000);
+        await this.sleep(60);
+        await this.fadeTo(0, 460);
+        const key = ARRIVE_SUBTITLES[this.state.progress.scene];
+        if (key) this.showSubtitle(this.t(key));
+      } else {
+        await this.fadeTo(0, 260);
+        if (handle) { await this.playTween(240, t => handle.setAngle(1.9 * (1 - t))); handle.restore(); }
+      }
+    } finally { this.transition = false; }
+  }
+  // 第一人称穿过门框的推镜：给没有独立门扇网格的建筑用。
+  walkThrough(obj, ms) {
+    const from = new THREE.Vector3(this.position[0], this.foot + 1.5, -this.position[1]);
+    const doorP = new THREE.Vector3(obj.x, this.foot + 1.45, -obj.y);
+    const dir = doorP.clone().sub(from); dir.y = 0;
+    if (dir.lengthSq() < .01) dir.set(0, 0, -1);
+    dir.setLength(1);
+    const end = doorP.clone().addScaledVector(dir, .85);
+    return this.playTween(ms, t => {
+      this.camera.position.copy(from.clone().lerp(end, t));
+      this.camera.lookAt(end.x + dir.x * 2, this.foot + 1.35, end.z + dir.z * 2);
+    });
+  }
+  async waitSceneReady(timeout = 5000) {
+    const t0 = performance.now();
+    while (performance.now() - t0 < timeout) {
+      if (document.body.dataset.loading === "false" && this.nav) return;
+      await this.sleep(60);
+    }
+  }
+  // 时段流转：屏幕轻轻暗下去再亮起来，光线已在中途重新布置。
+  async phaseShift(phase) {
+    if (this.transition || this.cinema) return;
+    this.transition = true;
+    this.playSfx("chime");
+    const key = PHASE_SUBTITLES[phase];
+    if (key) this.showSubtitle(this.t(key), 2000);
+    try {
+      await this.fadeTo(.5, 480);
+      await this.sleep(240);
+      await this.fadeTo(0, 680);
+    } finally { this.transition = false; }
+  }
+  // 开场降落：从信纸上空的高度缓缓落进操控视角。
+  descend() {
+    if (this.transition || !this.nav) return;
+    this.playSfx("wind");
+    this.showSubtitle(this.t("subtitle.descend"), 2600);
+    const pivotY = this.foot + 1.55;
+    const pivot = new THREE.Vector3(this.position[0], pivotY, -this.position[1]);
+    const start = new THREE.Vector3(pivot.x + 6.5, pivot.y + 22, pivot.z + 11);
+    const end = pivot.clone().add(new THREE.Vector3(Math.sin(this.yaw) * -3.4, 1.35, Math.cos(this.yaw) * -3.4));
+    this.camera.position.copy(start);
+    this.transition = true;
+    const t0 = performance.now();
+    const tick = () => {
+      const t = Math.min(1, (performance.now() - t0) / 2400);
+      const e = t * t * (3 - 2 * t);
+      this.camera.position.copy(start.clone().lerp(end, e));
+      this.camera.lookAt(pivot.x, pivot.y - .15, pivot.z);
+      if (t < 1) requestAnimationFrame(tick);
+      else this.transition = false;
+    };
+    requestAnimationFrame(tick);
+  }
+
+  // ---------- 剧情过场 ----------
+  // 开场分镜：雪落 → 村庄缓缓旋转 → 花店门口（诺拉出来看雪）→ 二楼窗 → 面包房 → 社区中心。
+  // 每镜之间直接切，镜内只做很缓的推、摇、升，慢一点更耐看。
+  introShots() {
+    // 绕镇中心转的那一镜：起点与终点都在这条圆弧上，切进切出对得上。
+    const spin = {cx: -2, cz: 2, r: 34, y: 18.5};
+    const at = a => [spin.cx + Math.cos(a) * spin.r, spin.y, spin.cz + Math.sin(a) * spin.r];
+    return [
+      // 一、雪从天上落下来：站在面包房街口仰头看天，再慢慢把视线放低到屋檐。
+      {dur: 4600, cut: true, from: [27, 2.2, 24], fromLook: [24, 15, 20], cam: [27, 2.5, 24.3], look: [23.6, 7.4, 19.6],
+       text: "story.intro-1", sfx: function() { this.playSfx("wind"); }},
+      // 二、俯瞰村庄，绕着镇中心缓缓转过去。
+      {dur: 5800, cut: true, from: at(.22), fromLook: [-2, 3.2, 2], cam: at(.22), look: [-2, 3.2, 2],
+       text: "story.intro-2", sfx: function() { this.playSfx("bell"); },
+       animate: function(t) {
+         const a = .22 + 1.02 * t;
+         this.camera.position.set(spin.cx + Math.cos(a) * spin.r, spin.y, spin.cz + Math.sin(a) * spin.r);
+         this.lastLook = new THREE.Vector3(-2, 3.2, 2);
+         this.camera.lookAt(this.lastLook);
+       }},
+      // 三、花店：从门口一路升到二楼，诺拉推门出来抬头看雪。
+      {dur: 5000, cut: true, from: [-20, 2.8, 30], fromLook: [-30.16, 3.4, 20.52], cam: [-21.2, 6.8, 30.4], look: [-30.16, 5.4, 20.52],
+       text: "story.intro-3", sfx: function() { this.playSfx("door"); this.spawnDoorNora(); },
+       animate: function(t) { this.walkOutNora(t); }},
+      // 四、摇到二楼窗与阳台。
+      {dur: 4400, from: [-21.2, 6.8, 30.4], fromLook: [-30.16, 5.4, 20.52], cam: [-24, 7.6, 29], look: [-30.16, 6.4, 20.52],
+       text: "story.intro-4"},
+      // 五、面包房。
+      {dur: 4200, cut: true, from: [26, 5.2, 24], fromLook: [20.7, 3.6, 15.7], cam: [25.2, 5.5, 23.5], look: [20.7, 3.9, 15.7],
+       text: "story.intro-5", sfx: function() { this.playSfx("bell"); }},
+      // 六、社区中心空舞台。
+      {dur: 4800, cut: true, from: [4, 6, 9], fromLook: [-9.2, 3.8, -1.5], cam: [3.1, 6.3, 8.5], look: [-9.2, 4, -1.5],
+       text: "story.intro-6", sfx: function() { this.playSfx("chime"); }},
+    ];
+  }
+  // 从设置重播开场空镜：播完淡黑一次把镜头交还给角色，不碰存档与信纸流程。
+  async replayIntro() {
+    if (this.transition) return;
+    await this.playStory(this.introShots());
+    await this.fadeTo(1, 700);
+    this.lastLook = null;
+    await this.fadeTo(0, 700);
+  }
+  // 放卡之夜机位：二楼地板高度从导航取；床在房间左侧深处（约 -0.9, 1.5）。
+  nightShots() {
+    const gy = this.nav?.elevation(1.2, 1.2) ?? 3.56;
+    return [
+      {dur: 3000, cam: [1.05, gy + 1.0, .2], look: [-.55, gy + .5, -1.35], text: "story.card-1", sfx: function() { this.playSfx("paper"); }},
+      {dur: 3600, cam: [.85, gy + 1.35, .65], look: [-.85, gy + .55, -1.5], text: "story.card-2", sfx: function() { this.playSfx("musicbox"); this.spawnSleeper(); },
+       animate: function(t) { const n = this.stageCast?.[0]; if (n) n.group.scale.y = 1 + Math.sin(t * 21) * .02; }},
+    ];
+  }
+  // 黑边大字幕 + 镜头滑移；逐镜播完交还控制。过场里出现的小人都记在 stageCast，结束时释放。
+  async playStory(shots, opts = {}) {
+    if (this.transition) return;
+    this.transition = true;
+    const prevExposure = this.renderer.toneMappingExposure;
+    if (opts.night) {
+      this.renderer.toneMappingExposure = Math.max(prevExposure, 2.0);   // 夜戏提亮
+      // 过场补光：夜里的房间太暗，给镜头挂一盏跟随的暖光。
+      this.storyFill = new THREE.PointLight(0xffe2bb, 26, 9, 2);
+      this.scene.add(this.storyFill);
+    }
+    const avatarVisible = this.avatar.visible;
+    this.avatar.visible = false;   // 玩家刚站在床边，别让背影挡镜头
+    // 过场期间收起对话面板与操作提示，免得压在画面中间；播完按原样放回。
+    const dialogue = $("dialogue");
+    const dialogueHidden = dialogue.hidden;
+    dialogue.hidden = true;
+    const hint = $("hint");
+    const hintHidden = hint.hidden;
+    hint.hidden = true;
+    // 场景里的名牌、光圈也一起收起来，画面干净些。
+    const hiddenMarkers = [];
+    for (const marker of this.markers.values()) {
+      if (marker.group.visible) { marker.group.visible = false; hiddenMarkers.push(marker.group); }
+    }
+    document.body.classList.add("cinema-on");
+    $("cinema").hidden = false;
+    $("cinema-progress").hidden = true;
+    try {
+      for (const shot of shots) {
+        if (shot.sfx) shot.sfx.call(this);
+        // 硬切的分镜：先把机位直接摆到起点，省掉镜头自己飞过去的那段。
+        if (shot.cut) {
+          const p = shot.from || shot.cam, l = shot.fromLook || shot.look;
+          this.camera.position.set(p[0], p[1], p[2]);
+          this.lastLook = new THREE.Vector3(l[0], l[1], l[2]);
+          this.camera.lookAt(this.lastLook);
+        }
+        const target = new THREE.Vector3(...shot.cam);
+        const lookTo = new THREE.Vector3(...shot.look);
+        const from = this.camera.position.clone();
+        const lookFrom = this.lastLook?.clone() ?? lookTo.clone();
+        // 起点或落点贴地、又跨得远的一镜，抬高走弧线绕开屋顶；两端都在高空（横移）就走直线。
+        const span = Math.hypot(target.x - from.x, target.z - from.z);
+        const lowEnd = Math.min(from.y, target.y) < 12;
+        const arc = lowEnd && span > 10 ? new THREE.Vector3((from.x + target.x) / 2, Math.max(from.y, target.y, 11) + 5, (from.z + target.z) / 2) : null;
+        // 字幕在镜头走到一半时上：既不太早，也不等停住。
+        let textShown = false;
+        await this.playTween(shot.dur, (eased, t) => {
+          // 匀速：整镜一直慢慢动着，切的时候画面还在走，接下一镜就不突兀。
+          const k = t;
+          if (!textShown && k > .5) { $("cinema-text").textContent = this.t(shot.text); textShown = true; }
+          if (arc) {
+            const u = 1 - k;
+            this.camera.position.set(
+              u * u * from.x + 2 * u * k * arc.x + k * k * target.x,
+              u * u * from.y + 2 * u * k * arc.y + k * k * target.y,
+              u * u * from.z + 2 * u * k * arc.z + k * k * target.z);
+          }
+          else this.camera.position.copy(from.clone().lerp(target, k));
+          this.lastLook = lookFrom.clone().lerp(lookTo, k);
+          this.camera.lookAt(this.lastLook);
+          if (this.storyFill) this.storyFill.position.copy(this.camera.position).add(new THREE.Vector3(0, .3, 0));
+          this.tickStageCast();
+          shot.animate?.call(this, k);
+        });
+      }
+    } finally {
+      this.renderer.toneMappingExposure = prevExposure;
+      this.avatar.visible = avatarVisible;
+      if (this.storyFill) { this.scene.remove(this.storyFill); this.storyFill = null; }
+      dialogue.hidden = dialogueHidden;
+      hint.hidden = hintHidden;
+      for (const group of hiddenMarkers) group.visible = true;
+      document.body.classList.remove("cinema-on");
+      $("cinema-progress").hidden = false;
+      $("cinema").hidden = true;
+      this.transition = false;
+      this.releaseStageCast();
+      this.lastLook = null;
+    }
+  }
+  // 熟睡的诺拉：侧躺在床面，胸口轻轻起伏。
+  spawnSleeper() {
+    if (this.stageCast) return;
+    this.stageCast = [];
+    const nora = this.makeActor("nora", "");
+    const gy = this.nav?.elevation(1.2, 1.2) ?? 3.56;
+    nora.group.position.set(-.85, gy + .52, -1.5);
+    nora.group.rotation.set(0, 0, 1.5);   // 身体沿床面放平
+    this.scene.add(nora.group);
+    this.stageCast.push(nora);
+  }
+  // 开场用：花店门口的小诺拉，推门出来、站住抬头看雪。
+  spawnDoorNora() {
+    if (this.stageCast) return;
+    this.stageCast = [];
+    const entry = this.makeActor("nora", "");
+    const door = [-30.16, 20.52];              // 花店临街的门（世界坐标）
+    const gy = this.nav?.elevation(door[0], -door[1]) ?? 0;
+    entry.door = new THREE.Vector3(door[0], gy, door[1]);
+    // 门口朝街心，出门后往镜头这边走。
+    entry.heading = new THREE.Vector3(.72, 0, .69).normalize();
+    entry.group.position.copy(entry.door);
+    entry.group.rotation.y = Math.atan2(entry.heading.x, entry.heading.z);
+    this.scene.add(entry.group);
+    entry.child = entry.group.children[0];
+    this.playClip(entry.child, "walk", 0);
+    this.castTickAt = performance.now();
+    this.stageCast.push(entry);
+  }
+  // 演出用的临时角色自己走动画：playStory 每帧调一次。
+  tickStageCast() {
+    const now = performance.now();
+    const dt = Math.min(.12, (now - (this.castTickAt || now)) / 1000);
+    this.castTickAt = now;
+    for (const entry of this.stageCast || []) entry.group.traverse(node => node.userData.rig?.mixer.update(dt));
+  }
+  // 出门 → 站住 → 仰头：前四成时间走两步，之后停在门口看雪。
+  walkOutNora(t) {
+    const entry = this.stageCast?.[0];
+    if (!entry || !entry.door) return;
+    const walk = Math.min(1, t / .42);
+    const eased = walk * walk * (3 - 2 * walk);
+    entry.group.position.copy(entry.door).addScaledVector(entry.heading, 1.25 * eased);
+    if (walk >= 1) this.playClip(entry.child, "idle", .25);
+    // 停住后整个身子微微后仰，看起来是抬头看雪。
+    entry.group.rotation.x = -.1 * Math.max(0, (t - .55) / .35);
+  }
+  // 木偶戏观众：两排大人 + 一排孩子 + 台上的诺拉。
+  spawnAudience() {
+    if (this.stageCast) return;
+    this.stageCast = [];
+    this.stageLights = [];
+    this.lighting.traverse(node => { if (node.isLight) { node.userData.baseI = node.intensity; this.stageLights.push(node); } });
+    const rows = [["rose", "萝丝", -2.2, -1.55], ["finn", "芬恩", -1.15, -2.4], ["hank", "汉克", -.05, -1.5], ["ada", "艾达", 1.0, -2.4], ["gwen", "格温", 2.05, -1.55]];
+    for (const [sig, name, x, y] of rows) {
+      const entry = this.makeActor(sig, name);
+      const gy = this.nav.elevation(x, y);
+      entry.group.position.set(x, gy ?? 0, -y);
+      entry.group.rotation.y = Math.PI;
+      this.scene.add(entry.group);
+      this.stageCast.push(entry);
+    }
+    const kids = this.makeActor("kids", "");
+    const kgy = this.nav.elevation(.3, -.85);
+    kids.group.position.set(.3, kgy ?? 0, .85);
+    kids.group.rotation.y = Math.PI;
+    this.scene.add(kids.group);
+    this.stageCast.push(kids);
+    const nora = this.makeActor("nora", "");
+    // 台口前沿（幕布外侧），从幕布边探出身来；台面比大厅地面高约半米。
+    const ny = (this.nav.elevation(.15, 1.75) ?? 0) + .55;
+    nora.group.position.set(.15, ny, -1.75);
+    this.scene.add(nora.group);
+    this.stageCast.push(nora);
+    this.stageNora = nora;
+  }
+  releaseStageCast() {
+    this.stageLights?.forEach(l => { if (l.userData.baseI != null) l.intensity = l.userData.baseI; });
+    this.stageLights = null;
+    this.stageNora = null;
+    this.stageCast?.forEach(entry => this.releaseActor(entry));
+    this.stageCast = null;
   }
 
   guide(key) {
@@ -1538,6 +2390,8 @@ class App {
     this.last = time;
     if (!this.state || $("game-screen").hidden) return;
     this.govern(dt);
+    // 立体练习本打开期间完全接管渲染循环，世界暂停更新。
+    if (this.notebook) { this.notebookFrame(dt); return; }
     if (this.holding) {
       const held = (performance.now() - this.holdStart) / 1000;
       $("hold-progress").firstElementChild.style.width = Math.min(100, held / 2 * 100) + "%";
@@ -1592,6 +2446,10 @@ class App {
     this.renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
     this.camera.aspect = Math.max(.3, canvas.clientWidth / Math.max(1, canvas.clientHeight));
     this.camera.updateProjectionMatrix();
+    if (this.notebook) {
+      this.notebook.camera.aspect = this.camera.aspect;
+      this.notebook.camera.updateProjectionMatrix();
+    }
   }
 
   // ---------- UI 绑定 ----------
@@ -1612,17 +2470,25 @@ class App {
       const b = this.bindings();
       if (["KeyW","KeyA","KeyS","KeyD","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space"].includes(event.code)) event.preventDefault();
       if ($("game-screen").hidden) return;
+      // 立体练习本开着时，方向键只管翻页。
+      if (this.notebook) {
+        if (event.code === "ArrowLeft") this.flipNotebook(-1);
+        else if (event.code === "ArrowRight") this.flipNotebook(1);
+        return;
+      }
       if ($("choice-dialog").open || this.deerPending) return;
       if (BIND_ORDER.some(id => id.startsWith("slot") && b[id] === event.code)) event.preventDefault();
       this.keys.add(event.code);
       if (event.repeat) return;
       if (event.code === b.view) this.toggleView();
       if (event.code === b.jump) this.startJump();
-      if (event.code === b.pickup) this.interact();
+      if (event.code === b.pickup) { this.interact(); this.beginHold(); }
       if (event.code === b.talk) {
-        const chat = $("chat-box");
-        if (!chat.hidden) { chat.hidden = true; $("chat-input").blur(); }
-        else { const best = this.candidates()[0]; if (best?.obj.id === "nora") { chat.hidden = false; $("chat-input").focus(); } }
+        // 聊天框开着时，F 一定能把它关掉；没开时再去找身边的诺拉。
+        if (!this.closeChat()) {
+          const best = this.candidates()[0];
+          if (best?.obj.id === "nora") this.openChat();
+        }
       }
       if (event.code === b.tasks) this.togglePanel("task-panel");
       if (event.code === b.map) this.togglePanel("map-panel");
@@ -1637,6 +2503,8 @@ class App {
       if (event.code === this.bindings().pickup) this.endHold();
     });
     canvas.addEventListener("click", async () => {
+      // 聊天框开着时不抢鼠标，不然光标消失就没法点面板上的关闭按钮。
+      if ($("chat-box") && !$("chat-box").hidden) return;
       if (document.pointerLockElement === canvas || this.busy || $("choice-dialog").open) return;
       try { await canvas.requestPointerLock?.(); }
       catch { this.flash("鼠标未锁定，可按住画面拖动视角。"); }
@@ -1678,12 +2546,24 @@ class App {
       this.dist = clamp(this.dist * Math.exp(event.deltaY * .001), 1.6, 9);
     }, {passive:false});
     $("interact").onclick = () => this.interact();
+    // 立体练习本的翻页与合上：按钮拦截冒泡，页面其余部分按左右半区翻页。
+    $("book-prev").onclick = event => { event.stopPropagation(); this.flipNotebook(-1); };
+    $("book-next").onclick = event => { event.stopPropagation(); this.flipNotebook(1); };
+    $("book-close").onclick = event => { event.stopPropagation(); this.closeNotebook(); };
+    $("book-root").addEventListener("click", event => {
+      if (event.target.closest("button") || this.transition) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      this.flipNotebook(event.clientX - rect.left < rect.width / 2 ? -1 : 1);
+    });
+    $("book-root").addEventListener("mousemove", event => {
+      if (this.notebook) this.notebook.mouse = [(event.clientX / innerWidth - .5) * 2, (event.clientY / innerHeight - .5) * 2];
+    });
     $("drop-item").onclick = () => this.action("drop", {});
     $("close-dialogue").onclick = () => { $("dialogue").hidden = true; };
+    $("close-chat").onclick = () => this.closeChat();
     $("task-toggle").onclick = () => { $("task-details").hidden = !$("task-details").hidden; };
     $("close-map").onclick = () => { $("map-panel").hidden = true; };
     $("close-settings").onclick = () => { $("settings-panel").hidden = true; };
-    $("close-chat").onclick = () => { $("chat-box").hidden = true; $("chat-input").blur(); };
     $("weather-mode").onchange = e => { this.prefs.weather = e.target.value; this.savePrefs(); };
     $("save-journal").onclick = () => this.action("journal", {text:$("journal").value});
     $("journal").addEventListener("input", () => {
@@ -1729,12 +2609,17 @@ class App {
     panel.hidden = !panel.hidden;
     if (id === "settings-panel" && !panel.hidden) this.renderSettings();
     if (id === "map-panel" && !panel.hidden) this.renderMap();
+    if (id === "task-panel" && !panel.hidden && !this.taskPanelSeen) {
+      this.taskPanelSeen = true;
+      try { localStorage.setItem("apple-town-task-seen", "1"); } catch (e) {}
+    }
     if (!panel.hidden) document.exitPointerLock?.();
   }
 
   // Esc 逐层关界面：先关弹出的对话框，再关面板，最后关诺拉的聊天框。
   // 返回 true 表示这次按键已经被界面消化掉，不该再传给移动逻辑。
   closeOverlays() {
+    if (this.notebook) { this.closeNotebook(); return true; }
     for (const id of ["api-dialog", "alias-dialog", "choice-dialog", "save-dialog", "warning-dialog"]) {
       const dialog = $(id);
       if (!dialog || !dialog.open) continue;
@@ -1746,13 +2631,22 @@ class App {
       const panel = $(id);
       if (panel && !panel.hidden) { panel.hidden = true; return true; }
     }
-    const chat = $("chat-box");
-    if (chat && !chat.hidden) {
-      chat.hidden = true;
-      $("chat-input").blur();
-      return true;
-    }
+    if (this.closeChat()) return true;
     return false;
+  }
+  // 和诺拉聊天要打字，先把鼠标锁定放开：否则指针还被画布抓着，
+  // 面板上的 × 根本点不到，Esc 又会被浏览器吃掉用来退出锁定。
+  openChat() {
+    $("chat-box").hidden = false;
+    document.exitPointerLock?.();
+    $("chat-input").focus();
+  }
+  closeChat() {
+    const chat = $("chat-box");
+    if (!chat || chat.hidden) return false;
+    chat.hidden = true;
+    $("chat-input").blur();
+    return true;
   }
   renderMap() {
     const board = $("map-board");
@@ -1824,6 +2718,11 @@ class App {
       this.dist = {near:2.4, mid:3.6, far:5.2}[this.prefs.cam];
       this.savePrefs(); this.renderSettings();
     };
+    // 想再看一遍开场：从设置里重播空镜，播完淡回游戏，不动存档。
+    $("replay-intro").onclick = () => {
+      $("settings-panel").hidden = true;
+      this.replayIntro();
+    };
     const setVolume = value => {
       this.prefs.volume = clamp(Math.round(value * 100) / 100, 0, 1);
       this.savePrefs();
@@ -1835,6 +2734,10 @@ class App {
     $("vol-down").onclick = () => setVolume(this.prefs.volume - .1);
     $("vol-up").onclick = () => setVolume(this.prefs.volume + .1);
     $("bind-reset").onclick = () => { this.prefs.binds = {}; this.savePrefs(); this.renderSettings(); };
+    $("letter-close").onclick = () => {
+      $("letter").hidden = true;
+      if (this.state?.progress && !this.state.progress.alias) $("alias-dialog").showModal();
+    };
     $("alias-form").onsubmit = async event => {
       event.preventDefault();
       $("alias-error").textContent = "";
@@ -1894,6 +2797,378 @@ class App {
     this.syncSoundLabel();
     this.track = null;
   }
+}
+
+// ---------- 立体练习本的纸面：牛皮纸、钢笔字、蜡笔涂鸦 ----------
+// 固定种子的伪随机，保证每次打开同一页斑点一致。
+let PAPER_SEED = 7;
+const srand = () => (PAPER_SEED = PAPER_SEED * 16807 % 2147483647) / 2147483647;
+const HAND = "'Segoe Print','Comic Sans MS','Microsoft YaHei',cursive";
+
+function paperBase(ctx, w, h) {
+  PAPER_SEED = 7;
+  const grad = ctx.createLinearGradient(0, 0, w, h);
+  grad.addColorStop(0, "#f0e4c3"); grad.addColorStop(.55, "#eadbb4"); grad.addColorStop(1, "#e0cc9a");
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
+  for (let i = 0; i < 80; i++) {
+    ctx.fillStyle = "rgba(120,90,50," + (.03 + srand() * .06).toFixed(3) + ")";
+    ctx.beginPath(); ctx.arc(srand() * w, srand() * h, 1 + srand() * 3, 0, 7); ctx.fill();
+  }
+  const edge = ctx.createRadialGradient(w / 2, h / 2, h * .3, w / 2, h / 2, w * .7);
+  edge.addColorStop(0, "rgba(0,0,0,0)"); edge.addColorStop(1, "rgba(90,60,30,.2)");
+  ctx.fillStyle = edge; ctx.fillRect(0, 0, w, h);
+  // 练习本横线与左侧装订孔
+  ctx.strokeStyle = "rgba(180,80,80,.22)"; ctx.lineWidth = 1;
+  for (let y = 108; y < h - 18; y += 46) { ctx.beginPath(); ctx.moveTo(26, y); ctx.lineTo(w - 26, y); ctx.stroke(); }
+  ctx.fillStyle = "rgba(80,60,40,.25)";
+  for (let y = 84; y < h; y += 96) { ctx.beginPath(); ctx.arc(22, y, 7, 0, 7); ctx.fill(); }
+}
+
+function writeText(ctx, text, x, y, size, color, align = "left") {
+  ctx.fillStyle = color; ctx.font = size + "px " + HAND;
+  ctx.textAlign = align; ctx.textBaseline = "top";
+  String(text).split("\n").forEach((line, i) => ctx.fillText(line, x, y + i * size * 1.55));
+}
+
+const INK = "#3a4a6b", PENCIL = "#8a8578";
+// 儿童蜡笔色卡：高饱和、微微不匀。轮廓用深蜡笔红棕，线稿仍用铅笔灰。
+const CRAYON = {red:"#e2453a", orange:"#f28c2a", yellow:"#f7c948", green:"#5aa64c", blue:"#4a90d9", pink:"#ef8fb0", purple:"#8e6fc1", brown:"#9c6b3c", white:"#fdf6e8", sky:"#bfe3f2"};
+const CRAYON_LINE = "#c04a30";
+
+// 蜡笔笔触：路径碎化加抖动（歪扭手绘线），先铺一层宽而透的底（蜡质扩散），再压一条窄的重线（重压痕）。
+function crayonStroke(ctx, pts, color, w = 5) {
+  const dense = [];
+  pts.forEach(([x, y], i) => {
+    if (!i) { dense.push([x, y]); return; }
+    const [px, py] = pts[i - 1];
+    const n = Math.max(1, Math.round(Math.hypot(x - px, y - py) / 16));
+    for (let k = 1; k <= n; k++)
+      dense.push([px + (x - px) * k / n + (Math.random() * 3.2 - 1.6), py + (y - py) * k / n + (Math.random() * 3.2 - 1.6)]);
+  });
+  ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = color;
+  for (const [alpha, lw] of [[.34, w * 2.1], [.88, w]]) {
+    ctx.globalAlpha = alpha; ctx.lineWidth = lw;
+    ctx.beginPath();
+    dense.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// 蜡笔填色：向外放大偏移（涂出轮廓线外），两层半透明叠出不匀的蜡感。
+function crayonFill(ctx, pts, color, grow = 1.06) {
+  const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+  const cy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+  const grown = pts.map(([x, y]) => [cx + (x - cx) * grow + (Math.random() * 7 - 3.5), cy + (y - cy) * grow + (Math.random() * 7 - 3.5)]);
+  ctx.fillStyle = color;
+  for (const alpha of [.5, .48]) {
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    grown.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// 蜡笔斜涂排线：填充区内不匀的来回涂抹。
+function scribbleShade(ctx, x0, y0, x1, y1, color) {
+  ctx.save();
+  ctx.globalAlpha = .22; ctx.strokeStyle = color; ctx.lineWidth = 3.4; ctx.lineCap = "round";
+  for (let x = x0; x < x1; x += 8 + Math.random() * 7) {
+    ctx.beginPath();
+    ctx.moveTo(x + Math.random() * 4, y0 + Math.random() * 10);
+    ctx.lineTo(x - 4 + Math.random() * 9, y1 - Math.random() * 10);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function crayonCircle(ctx, cx, cy, r, color, fill, lw = 4.5) {
+  const pts = [];
+  const start = Math.random() * 6.28;
+  for (let a = 0; a <= 6.6; a += .42) pts.push([cx + Math.cos(a + start) * r, cy + Math.sin(a + start) * r]);
+  if (fill) crayonFill(ctx, pts.slice(0, 16), color, 1.05);
+  crayonStroke(ctx, pts, color, lw);
+}
+
+// 小孩画的太阳：亮黄圆 + 放射线，永远画在角落。
+function crayonSun(ctx, cx, cy, r = 34) {
+  crayonCircle(ctx, cx, cy, r, CRAYON.yellow, true);
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4 + Math.random() * .2;
+    crayonStroke(ctx, [[cx + Math.cos(a) * (r + 6), cy + Math.sin(a) * (r + 6)], [cx + Math.cos(a) * (r + 22), cy + Math.sin(a) * (r + 22)]], CRAYON.orange, 4);
+  }
+}
+
+function crayonCloud(ctx, cx, cy, s = 1) {
+  const puff = (dx, dy, r) => crayonCircle(ctx, cx + dx * s, cy + dy * s, r * s, CRAYON.blue, false, 3.6);
+  puff(-26, 4, 16); puff(0, -8, 20); puff(26, 4, 16);
+}
+
+function crayonHeart(ctx, cx, cy, s = 1, color = CRAYON.pink) {
+  const pts = [];
+  for (let a = 0; a <= 6.4; a += .45) {
+    const r = s * (2.2 - 2 * Math.cos(a) * Math.cos(a));
+    pts.push([cx + Math.sin(a) * r * 10, cy - Math.cos(a) * r * 10 - s * 8]);
+  }
+  crayonFill(ctx, pts, color, 1.1);
+  crayonStroke(ctx, pts, color, 3);
+}
+
+function crayonStar(ctx, cx, cy, r = 14, color = CRAYON.yellow, fill = true) {
+  const pts = [];
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + i * Math.PI / 5;
+    const rr = i % 2 ? r * .45 : r;
+    pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]);
+  }
+  if (fill) crayonFill(ctx, pts, color, 1.12);
+  crayonStroke(ctx, pts, color, 3.4);
+}
+
+// 页边角的小涂鸦：螺旋蜗牛线、波浪、小草。
+function crayonMarginDoodles(ctx, w, h, side) {
+  const mx = side ? w - 26 : 40;
+  for (let i = 0; i < 3; i++) {
+    const cx = mx + (Math.random() * 14 - 7), cy = 210 + i * 116 + Math.random() * 30;
+    const pts = [];
+    for (let a = 0; a < 9; a += .3) pts.push([cx + Math.cos(a) * a * 1.9, cy + Math.sin(a) * a * 1.9]);
+    crayonStroke(ctx, pts, [CRAYON.purple, CRAYON.green, CRAYON.orange][i], 2.8);
+  }
+}
+
+// 一只袜子木偶：蜡笔描边、涂出线的条纹、圆点眼、大弧笑、腮红、连指圆手。done 上蜡笔色，否则铅笔线稿。
+function sockPuppet(ctx, cx, cy, scale, done, tilt = 0) {
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate(tilt); ctx.scale(scale, scale);
+  const body = [[-52,-90],[30,-96],[58,-40],[62,20],[44,78],[-8,86],[-50,66],[-64,10],[-58,-40]];
+  const line = done ? CRAYON_LINE : PENCIL;
+  if (done) {
+    crayonFill(ctx, body, CRAYON.red, 1.07);
+    scribbleShade(ctx, -50, -70, 55, 60, "#b23830");
+    // 涂出轮廓的白条纹
+    ctx.save(); ctx.globalAlpha = .85; ctx.strokeStyle = CRAYON.white; ctx.lineWidth = 9; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(-56, -30); ctx.quadraticCurveTo(0, -12, 58, -34); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-50, 22); ctx.quadraticCurveTo(0, 36, 50, 16); ctx.stroke();
+    ctx.restore();
+  }
+  crayonStroke(ctx, [...body, body[0]], line, 4.4);
+  if (done) { crayonCircle(ctx, -6, -104, 13, CRAYON.white, true, 3.4); }
+  else crayonStroke(ctx, [[-20,-104],[-8,-104]], PENCIL, 3);
+  // 圆点眼 + 大弧笑 + 腮红
+  ctx.fillStyle = done ? "#33261c" : PENCIL;
+  ctx.beginPath(); ctx.arc(-24, -60, 7.5, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(16, -60, 7.5, 0, 7); ctx.fill();
+  crayonStroke(ctx, [[-22, -40], [-4, -26], [18, -38]], line, 4);
+  if (done) { ctx.globalAlpha = .55; ctx.fillStyle = CRAYON.pink;
+    ctx.beginPath(); ctx.arc(-40, -44, 8, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(32, -44, 8, 0, 7); ctx.fill(); ctx.globalAlpha = 1; }
+  // 连指圆手
+  crayonCircle(ctx, -70, 26, 10, done ? CRAYON.orange : PENCIL, done, 3.4);
+  crayonCircle(ctx, 68, 30, 10, done ? CRAYON.orange : PENCIL, done, 3.4);
+  ctx.restore();
+}
+
+function drawDoodle(ctx, key, done) {
+  // 蜡笔画的主角画得夸张地大，其余一切小小的。
+  const line = done ? CRAYON_LINE : PENCIL;
+  if (key === "puppets") {
+    sockPuppet(ctx, 360, 340, 1.5, done);
+    crayonStar(ctx, 560, 258, 16, done ? CRAYON.yellow : PENCIL);
+    if (done) { ctx.fillStyle = INK; ctx.font = "bold 40px " + HAND; ctx.fillText("×3", 540, 396); }
+  } else if (key === "stage") {
+    // 纸板山画得特别大，小屋小小的（小孩的比例感）
+    if (done) { crayonFill(ctx, [[96,468],[268,266],[440,468]], CRAYON.green, 1.05); scribbleShade(ctx, 150, 380, 380, 460, "#4c8f42"); }
+    crayonStroke(ctx, [[96,468],[268,266],[440,468], [96,468]], line, 5);
+    if (done) { crayonFill(ctx, [[430,468],[430,368],[502,330],[576,368],[576,468]], CRAYON.orange, 1.05); }
+    crayonStroke(ctx, [[430,468],[430,368],[502,330],[576,368],[576,468],[430,468]], line, 4.4);
+    crayonStroke(ctx, [[466,468],[466,408],[528,408],[528,468]], line, 3.4);
+    for (const s of [-1, 1]) {
+      const x0 = s < 0 ? 60 : 640;
+      if (done) crayonFill(ctx, [[x0,290],[x0 + s * 48,290],[x0 + s * 30,478],[x0,478]], CRAYON.red, 1.04);
+      crayonStroke(ctx, [[x0,290],[x0 + s * 48,290],[x0 + s * 30,478],[x0,478],[x0,290]], line, 4);
+    }
+  } else if (key === "lights") {
+    // 一串垂弧灯泡：灯泡画得又大又圆
+    crayonStroke(ctx, [[110,286],[250,356],[384,296],[518,360],[658,286]], line, 4.4);
+    const bulbs = [[150,312],[286,368],[384,312],[492,372],[624,306]];
+    bulbs.forEach(([x, y], i) => {
+      const color = [CRAYON.yellow, CRAYON.red, CRAYON.green, CRAYON.blue, CRAYON.pink][i];
+      crayonStroke(ctx, [[x - 14, y - 6], [x + 14, y - 6], [x + 14, y + 4], [x - 14, y + 4], [x - 14, y - 6]], line, 3.2);
+      crayonCircle(ctx, x, y + 28, 24, color, done, 4.4);
+      if (done) { ctx.globalAlpha = .5; ctx.fillStyle = CRAYON.white;
+        ctx.beginPath(); ctx.arc(x - 8, y + 20, 6, 0, 7); ctx.fill(); ctx.globalAlpha = 1; }
+    });
+  } else if (key === "cookies") {
+    if (done) { crayonFill(ctx, [[196,442],[232,388],[536,388],[572,442],[536,486],[232,486]], CRAYON.sky, 1.04); }
+    crayonStroke(ctx, [[196,442],[232,388],[536,388],[572,442],[536,486],[232,486],[196,442]], line, 4.4);
+    [[318,398],[414,372],[478,416]].forEach(([x, y], i) => {
+      crayonCircle(ctx, x, y, 40, done ? CRAYON.brown : PENCIL, done, 4.6);
+      ctx.fillStyle = done ? "#5c3a1e" : PENCIL;
+      [[-10,-8],[12,2],[-2,14],[8,-14]].forEach(([dx, dy]) => { ctx.beginPath(); ctx.arc(x + dx, y + dy, 5, 0, 7); ctx.fill(); });
+      // 最大的那块缺了一口
+      if (i === 0) crayonStroke(ctx, [[x + 22, y - 30], [x + 34, y - 16], [x + 30, y - 2]], done ? CRAYON.sky : PENCIL, 5);
+    });
+  } else if (key === "card") {
+    if (done) crayonFill(ctx, [[250,300],[518,300],[518,470],[250,470]], CRAYON.white, 1.03);
+    crayonStroke(ctx, [[250,300],[518,300],[518,470],[250,470],[250,300]], line, 4.6);
+    crayonStroke(ctx, [[250,300],[384,420],[518,300]], line, 4);
+    crayonHeart(ctx, 384, 468, 1.5, done ? CRAYON.red : PENCIL);
+    crayonHeart(ctx, 300, 350, .7, done ? CRAYON.pink : PENCIL);
+    crayonHeart(ctx, 470, 340, .55, done ? CRAYON.purple : PENCIL);
+  } else if (key === "end") {
+    // 一颗大星星和彩虹弧
+    crayonStar(ctx, 384, 330, 52, done ? CRAYON.yellow : PENCIL);
+    if (done) {
+      const arcs = [CRAYON.red, CRAYON.orange, CRAYON.yellow, CRAYON.green, CRAYON.blue, CRAYON.purple];
+      arcs.forEach((c, i) => crayonStroke(ctx, [[190, 470 - i * 13], [286, 400 - i * 13], [384, 388 - i * 13], [482, 400 - i * 13], [578, 470 - i * 13]], c, 6));
+    } else {
+      crayonStroke(ctx, [[190, 470], [286, 400], [384, 388], [482, 400], [578, 470]], PENCIL, 4);
+    }
+  } else if (key === "finale") {
+    // 小舞台全景：拉开的帘、三个木偶、灯、撒花
+    if (done) crayonFill(ctx, [[168,478],[168,270],[588,270],[588,478]], CRAYON.sky, 1.03);
+    crayonStroke(ctx, [[168,478],[168,270],[588,270],[588,478],[168,478]], line, 5);
+    for (const [x0, x1] of [[168, 306], [450, 588]]) {
+      if (done) crayonFill(ctx, [[x0,270],[x1,270],[x1 - 30,478],[x0 + 30,478]], CRAYON.red, 1.03);
+      crayonStroke(ctx, [[x0,270],[x1,270],[x1 - 30,478],[x0 + 30,478]], line, 4);
+    }
+    [[302, .72], [384, .9], [468, .72]].forEach(([x, s]) => sockPuppet(ctx, x, 428 - s * 22, s, done, (x - 384) * .0016));
+    if (done) {
+      [[214,240],[384,206],[556,240]].forEach(([x, y]) => crayonCircle(ctx, x, y, 16, CRAYON.yellow, true, 4));
+      [[250,486],[340,500],[430,492],[520,500]].forEach(([x, y], i) =>
+        crayonHeart(ctx, x, y, .5, [CRAYON.pink, CRAYON.purple, CRAYON.red, CRAYON.orange][i]));
+    }
+  }
+}
+
+function drawPageTexture(key, done, side, lang) {
+  const T = k => window.townI18n ? window.townI18n.t(lang, k) : "";
+  const canvas = document.createElement("canvas");
+  canvas.width = 768; canvas.height = 576;
+  const ctx = canvas.getContext("2d");
+  paperBase(ctx, canvas.width, canvas.height);
+  // 书脊阴影：右页贴图左端在书脊，左页贴图右端在书脊（左页几何 U 反向）。
+  const shadow = ctx.createLinearGradient(side ? 0 : canvas.width, 0, side ? 90 : canvas.width - 90, 0);
+  shadow.addColorStop(0, "rgba(60,40,20,.34)"); shadow.addColorStop(1, "rgba(60,40,20,0)");
+  ctx.fillStyle = shadow; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const title = T("book." + key + ".title"), body = T("book." + key + ".body");
+  writeText(ctx, title, 58, 44, 40, done ? "#a03325" : "#5c5850");
+  writeText(ctx, body, 58, 130, 27, INK);
+  drawDoodle(ctx, key, done);
+  // 小孩的页边装饰：角落大太阳、云、散落的心和星、蜗牛线圈
+  const sunX = side ? 660 : 108;
+  crayonSun(ctx, sunX, 252, 30);
+  crayonCloud(ctx, side ? 150 : 620, 240, .9);
+  crayonHeart(ctx, side ? 700 : 68, 470, .55, done ? CRAYON.pink : PENCIL);
+  crayonStar(ctx, side ? 646 : 122, 508, 12, done ? CRAYON.orange : PENCIL);
+  crayonStar(ctx, side ? 60 : 708, 300, 9, done ? CRAYON.blue : PENCIL);
+  crayonMarginDoodles(ctx, canvas.width, canvas.height, side);
+  if (!done) writeText(ctx, T("book.todo"), 706, 512, 22, PENCIL, "right");
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
+// 立牌纸卡底：白纸卡 + 歪扭的蜡笔边框，像从图画本上剪下来的一张画。
+function popupCard(ctx, w, h) {
+  ctx.fillStyle = "#fbf4e0";
+  ctx.beginPath();
+  ctx.moveTo(6, 6); ctx.lineTo(w - 6, 6); ctx.lineTo(w - 6, h - 6); ctx.lineTo(6, h - 6);
+  ctx.closePath(); ctx.fill();
+  const frame = [[10, 10], [w - 12, 8], [w - 8, h - 14], [12, h - 8], [10, 10]];
+  crayonStroke(ctx, frame, CRAYON.orange, 4.5);
+}
+
+// 立牌画：每页一个放大主角，蜡笔风与页面涂鸦同一套笔触；完成度决定彩色或线稿。
+function drawPopupTexture(key, done) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 256; canvas.height = 224;
+  const ctx = canvas.getContext("2d");
+  popupCard(ctx, canvas.width, canvas.height);
+  const line = done ? CRAYON_LINE : PENCIL;
+  if (key === "puppets") {
+    sockPuppet(ctx, 122, 122, .95, done);
+    crayonStar(ctx, 200, 52, 12, done ? CRAYON.yellow : PENCIL);
+    crayonHeart(ctx, 52, 178, .5, done ? CRAYON.pink : PENCIL);
+  } else if (key === "stage") {
+    if (done) crayonFill(ctx, [[58,198],[118,96],[180,198]], CRAYON.green, 1.05);
+    crayonStroke(ctx, [[58,198],[118,96],[180,198],[58,198]], line, 4.4);
+    if (done) crayonFill(ctx, [[168,198],[168,140],[200,120],[200,198]], CRAYON.orange, 1.05);
+    crayonStroke(ctx, [[168,198],[168,140],[200,120],[200,198],[168,198]], line, 3.6);
+    for (const s of [-1, 1]) {
+      const x0 = 128 + s * 84;
+      if (done) crayonFill(ctx, [[x0,44],[x0 + s * 34,44],[x0 + s * 22,198],[x0,198]], CRAYON.red, 1.04);
+      crayonStroke(ctx, [[x0,44],[x0 + s * 34,44],[x0 + s * 22,198],[x0,198],[x0,44]], line, 3.8);
+    }
+  } else if (key === "lights") {
+    crayonStroke(ctx, [[40,52],[128,102],[216,52]], line, 4);
+    [[64,86],[128,110],[192,86]].forEach(([x, y], i) => {
+      const color = [CRAYON.yellow, CRAYON.red, CRAYON.green][i];
+      crayonStroke(ctx, [[x - 11, y - 4], [x + 11, y - 4], [x + 11, y + 6], [x - 11, y + 6], [x - 11, y - 4]], line, 3);
+      crayonCircle(ctx, x, y + 26, 20, color, done, 4);
+    });
+  } else if (key === "cookies") {
+    if (done) crayonFill(ctx, [[36,192],[58,160],[198,160],[220,192],[198,216],[58,216]], CRAYON.sky, 1.04);
+    crayonStroke(ctx, [[36,192],[58,160],[198,160],[220,192],[198,216],[58,216],[36,192]], line, 4);
+    [[88,132],[148,104],[188,144]].forEach(([x, y], i) => {
+      crayonCircle(ctx, x, y, 24, done ? CRAYON.brown : PENCIL, done, 4.2);
+      ctx.fillStyle = done ? "#5c3a1e" : PENCIL;
+      [[-6,-6],[8,0],[-2,8]].forEach(([dx, dy]) => { ctx.beginPath(); ctx.arc(x + dx, y + dy, 3.6, 0, 7); ctx.fill(); });
+    });
+  } else if (key === "card") {
+    if (done) crayonFill(ctx, [[56,60],[200,60],[200,186],[56,186]], CRAYON.white, 1.03);
+    crayonStroke(ctx, [[56,60],[200,60],[200,186],[56,186],[56,60]], line, 4.2);
+    crayonStroke(ctx, [[56,60],[128,140],[200,60]], line, 3.8);
+    crayonHeart(ctx, 128, 184, 1.1, done ? CRAYON.red : PENCIL);
+  } else if (key === "finale") {
+    if (done) crayonFill(ctx, [[34,206],[34,42],[222,42],[222,206]], CRAYON.sky, 1.03);
+    crayonStroke(ctx, [[34,206],[34,42],[222,42],[222,206],[34,206]], line, 4.4);
+    for (const [x0, x1] of [[34, 88], [168, 222]]) {
+      if (done) crayonFill(ctx, [[x0,42],[x1,42],[x1 - 16,206],[x0 + 16,206]], CRAYON.red, 1.03);
+      crayonStroke(ctx, [[x0,42],[x1,42],[x1 - 16,206],[x0 + 16,206]], line, 3.6);
+    }
+    [[104, .55], [128, .68], [152, .55]].forEach(([x, s]) => sockPuppet(ctx, x, 172 - s * 16, s, done, 0));
+    crayonStar(ctx, 128, 26, 10, done ? CRAYON.yellow : PENCIL);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+// 书页的自然拱面：书脊一侧平贴，向页缘渐渐翘起（三次曲线），立体书的页面从不平坦。
+function bendPage(geo, sign = 1) {
+  const pos = geo.attributes.position;
+  let span = 0;
+  for (let i = 0; i < pos.count; i++) span = Math.max(span, Math.abs(pos.getX(i)));
+  for (let i = 0; i < pos.count; i++) {
+    const t = Math.min(1, Math.abs(pos.getX(i)) / span);
+    pos.setZ(i, pos.getZ(i) + Math.pow(t, 3) * .11 * sign);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// 立体纸片立牌：主画板底部带一条向后折的纸脚（真立体书的折翼做法），
+// 立起时纸脚贴在页面上——不再用会插进页面下方的斜撑。
+function makePopup(key, done) {
+  const group = new THREE.Group();
+  const stand = new THREE.Group();
+  const material = new THREE.MeshStandardMaterial({map:drawPopupTexture(key, done), transparent:true, alphaTest:.08, side:THREE.DoubleSide, roughness:.9});
+  const board = new THREE.Mesh(new THREE.PlaneGeometry(.44, .385), material);
+  board.position.y = .19;
+  const flap = new THREE.Mesh(
+    new THREE.PlaneGeometry(.28, .15).translate(0, -.075, 0),
+    new THREE.MeshStandardMaterial({color:0xf1e6cb, roughness:1, side:THREE.DoubleSide}));
+  flap.position.y = -.186;
+  flap.rotation.x = 1.62;
+  board.add(flap);
+  stand.add(board);
+  stand.rotation.x = -Math.PI / 2;
+  group.add(stand);
+  group.userData = {stand, phase: Math.random() * 6.28, key};
+  return group;
 }
 
 try {
