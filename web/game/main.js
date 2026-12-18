@@ -1542,11 +1542,11 @@ class App {
     const spin = {cx: -2, cz: 2, r: 34, y: 18.5};
     const at = a => [spin.cx + Math.cos(a) * spin.r, spin.y, spin.cz + Math.sin(a) * spin.r];
     return [
-      // 一、雪从天上落下来：站在面包房街口仰头，镜头缓缓上飘。
-      {dur: 4400, cut: true, from: [27, 2.2, 24], fromLook: [24, 11, 20], cam: [27, 2.6, 24.3], look: [24, 12.4, 20],
+      // 一、雪从天上落下来：站在面包房街口仰头看天，再慢慢把视线放低到屋檐。
+      {dur: 4600, cut: true, from: [27, 2.2, 24], fromLook: [24, 15, 20], cam: [27, 2.5, 24.3], look: [23.6, 7.4, 19.6],
        text: "story.intro-1", sfx: function() { this.playSfx("wind"); }},
       // 二、俯瞰村庄，绕着镇中心缓缓转过去。
-      {dur: 5600, cut: true, from: at(.22), fromLook: [-2, 3.2, 2], cam: at(.22), look: [-2, 3.2, 2],
+      {dur: 5800, cut: true, from: at(.22), fromLook: [-2, 3.2, 2], cam: at(.22), look: [-2, 3.2, 2],
        text: "story.intro-2", sfx: function() { this.playSfx("bell"); },
        animate: function(t) {
          const a = .22 + 1.02 * t;
@@ -1555,17 +1555,17 @@ class App {
          this.camera.lookAt(this.lastLook);
        }},
       // 三、花店：从门口一路升到二楼，诺拉推门出来抬头看雪。
-      {dur: 4800, cut: true, from: [-20, 2.8, 30], fromLook: [-30.16, 3.4, 20.52], cam: [-20.6, 6.6, 30.4], look: [-30.16, 5.2, 20.52],
+      {dur: 5000, cut: true, from: [-20, 2.8, 30], fromLook: [-30.16, 3.4, 20.52], cam: [-21.2, 6.8, 30.4], look: [-30.16, 5.4, 20.52],
        text: "story.intro-3", sfx: function() { this.playSfx("door"); this.spawnDoorNora(); },
        animate: function(t) { this.walkOutNora(t); }},
       // 四、摇到二楼窗与阳台。
-      {dur: 4200, from: [-20.6, 6.6, 30.4], fromLook: [-30.16, 5.2, 20.52], cam: [-24, 7.4, 29], look: [-30.16, 6.4, 20.52],
+      {dur: 4400, from: [-21.2, 6.8, 30.4], fromLook: [-30.16, 5.4, 20.52], cam: [-24, 7.6, 29], look: [-30.16, 6.4, 20.52],
        text: "story.intro-4"},
       // 五、面包房。
-      {dur: 4000, cut: true, from: [26, 5.2, 24], fromLook: [20.7, 3.6, 15.7], cam: [26.6, 5.4, 24.2], look: [20.7, 3.7, 15.7],
+      {dur: 4200, cut: true, from: [26, 5.2, 24], fromLook: [20.7, 3.6, 15.7], cam: [25.2, 5.5, 23.5], look: [20.7, 3.9, 15.7],
        text: "story.intro-5", sfx: function() { this.playSfx("bell"); }},
       // 六、社区中心空舞台。
-      {dur: 4800, cut: true, from: [4, 6, 9], fromLook: [-9.2, 3.8, -1.5], cam: [3.4, 6.2, 9.4], look: [-9.2, 3.9, -1.5],
+      {dur: 4800, cut: true, from: [4, 6, 9], fromLook: [-9.2, 3.8, -1.5], cam: [3.1, 6.3, 8.5], look: [-9.2, 4, -1.5],
        text: "story.intro-6", sfx: function() { this.playSfx("chime"); }},
     ];
   }
@@ -1624,12 +1624,12 @@ class App {
         const span = Math.hypot(target.x - from.x, target.z - from.z);
         const lowEnd = Math.min(from.y, target.y) < 12;
         const arc = lowEnd && span > 10 ? new THREE.Vector3((from.x + target.x) / 2, Math.max(from.y, target.y, 11) + 5, (from.z + target.z) / 2) : null;
-        // 字幕等镜头快到位再上，免得台词还说着上一处、画面已经飘走。
+        // 字幕在镜头走到一半时上：既不太早，也不等停住。
         let textShown = false;
-        await this.playTween(shot.dur, t => {
-          // 缓入缓出滑到机位，剩下两成时间停稳，留出看画面的余地。
-          const k = Math.min(1, t / .78);
-          if (!textShown && k > .88) { $("cinema-text").textContent = this.t(shot.text); textShown = true; }
+        await this.playTween(shot.dur, (eased, t) => {
+          // 匀速：整镜一直慢慢动着，切的时候画面还在走，接下一镜就不突兀。
+          const k = t;
+          if (!textShown && k > .5) { $("cinema-text").textContent = this.t(shot.text); textShown = true; }
           if (arc) {
             const u = 1 - k;
             this.camera.position.set(
@@ -1642,7 +1642,7 @@ class App {
           this.camera.lookAt(this.lastLook);
           if (this.storyFill) this.storyFill.position.copy(this.camera.position).add(new THREE.Vector3(0, .3, 0));
           this.tickStageCast();
-          shot.animate?.call(this, t);
+          shot.animate?.call(this, k);
         });
       }
     } finally {
