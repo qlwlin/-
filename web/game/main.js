@@ -1619,7 +1619,11 @@ class App {
       if (event.code === b.view) this.toggleView();
       if (event.code === b.jump) this.startJump();
       if (event.code === b.pickup) this.interact();
-      if (event.code === b.talk) { const best = this.candidates()[0]; if (best?.obj.id === "nora") { $("chat-box").hidden = !$("chat-box").hidden; $("chat-input").focus(); } }
+      if (event.code === b.talk) {
+        const chat = $("chat-box");
+        if (!chat.hidden) { chat.hidden = true; $("chat-input").blur(); }
+        else { const best = this.candidates()[0]; if (best?.obj.id === "nora") { chat.hidden = false; $("chat-input").focus(); } }
+      }
       if (event.code === b.tasks) this.togglePanel("task-panel");
       if (event.code === b.map) this.togglePanel("map-panel");
       if (event.code === b.settings) this.togglePanel("settings-panel");
@@ -1679,6 +1683,7 @@ class App {
     $("task-toggle").onclick = () => { $("task-details").hidden = !$("task-details").hidden; };
     $("close-map").onclick = () => { $("map-panel").hidden = true; };
     $("close-settings").onclick = () => { $("settings-panel").hidden = true; };
+    $("close-chat").onclick = () => { $("chat-box").hidden = true; $("chat-input").blur(); };
     $("weather-mode").onchange = e => { this.prefs.weather = e.target.value; this.savePrefs(); };
     $("save-journal").onclick = () => this.action("journal", {text:$("journal").value});
     $("journal").addEventListener("input", () => {

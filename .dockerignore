@@ -9,3 +9,8 @@ docs
 test_server.py
 *.md
 terminals
+展示图
+*.blend
+*.blend.url
+christmas_scene_builder.py
+.cursor
