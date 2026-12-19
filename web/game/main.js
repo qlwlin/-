@@ -43,6 +43,12 @@ const CINEMA_LINES = [
   "观众席上是父母、汉克、艾达、格温和三个孩子。诺拉从幕布后探出头，鞠了一躬。",
 ];
 
+const assetMap = JSON.parse(document.documentElement.dataset.assets || "{}");
+function assetUrl(path) {
+  const version = assetMap[decodeURIComponent(path)];
+  return version ? path + "?v=" + version : path;
+}
+
 class Api {
   async request(path, data) {
     let response;
@@ -269,7 +275,7 @@ class App {
     const canPlay = () => !entry.hidden && !document.hidden && !motion.matches;
     const syncFilm = () => {
       if (!canPlay()) { film.pause(); film.hidden = true; return; }
-      if (!film.hasAttribute("src")) film.src = "/game/login-night.mp4";
+      if (!film.hasAttribute("src")) film.src = assetUrl("/game/login-night.mp4");
       film.play().catch(() => { if (film.paused) film.hidden = true; });
     };
     film.onplaying = () => { film.hidden = !canPlay(); };
@@ -369,7 +375,7 @@ class App {
 
   async getData(key) {
     if (!this.data.has(key)) {
-      const promise = fetch("/world/" + key + ".json").then(r => { if (!r.ok) throw new Error("找不到场景配置 " + key); return r.json(); })
+      const promise = fetch(assetUrl("/world/" + key + ".json")).then(r => { if (!r.ok) throw new Error("找不到场景配置 " + key); return r.json(); })
         .catch(e => { this.data.delete(key); throw e; });
       this.data.set(key, promise);
     }
@@ -377,7 +383,7 @@ class App {
   }
   async getModel(asset, showProgress) {
     if (this.models.has(asset)) return this.models.get(asset);
-    const promise = this.loader.loadAsync("/world/" + asset, e => {
+    const promise = this.loader.loadAsync(assetUrl("/world/" + asset), e => {
       if (showProgress && e.total) $("progress").value = clamp(e.loaded / e.total, 0, 1);
     }).then(gltf => {
       gltf.scene.userData.animations = gltf.animations || [];
@@ -411,7 +417,7 @@ class App {
     this.deer = new Reindeer(deerModel, santa, sprite("雪坡驯鹿"));
     this.scene.add(deerModel);
     this.town = {data:townData, model:town};
-    this.preloadInteriors();
+
   }
   cloneActor(id) {
     const source = this.cast.get(id);
@@ -517,15 +523,6 @@ class App {
       if (node.isSprite && node.material) { node.material.map?.dispose(); node.material.dispose(); }
     });
   }
-  async preloadInteriors() {
-    for (const key of ["flower", "bakery", "workshop", "library", "community"]) {
-      try {
-        const data = await this.getData(key);
-        await this.getModel(data.asset, false);
-      } catch {}
-    }
-  }
-
   async switchScene(sceneId, position) {
     const info = this.state.world.scenes[sceneId];
     this.releaseStageCast();
@@ -561,6 +558,9 @@ class App {
     this.nav = new Navigation(this.currentData.levels[info.level], stairFloor ? .42 : 1.8);
     // 环路路缘石：从导航数据里带上，用来挡住直接横跨路缘的移动。
     this.curbs = this.currentData.levels[info.level].curbs || [];
+    this.moveDirty = false;
+    this.lastSentPos = this.moveQueued = this.visualCorrection = null;
+    this.wasMoving = false;
     this.position = position.slice();
     const spot = this.standNear(position);
     if (spot) this.position = spot;
@@ -1007,7 +1007,7 @@ class App {
       this.musicAudio ??= new Audio();
       this.musicAudio.loop = true;
       this.musicAudio.preload = "auto";
-      this.musicAudio.src = "/audio/" + encodeURIComponent(MUSIC_FILES[id] + ".mp3");
+      this.musicAudio.src = assetUrl("/audio/" + encodeURIComponent(MUSIC_FILES[id] + ".mp3"));
       this.musicAudio.volume = this.prefs.volume * .8;
       this.musicAudio.addEventListener("error", () => this.flash("这段音乐没能载入：" + MUSIC_FILES[id]));
     }
@@ -1130,7 +1130,7 @@ class App {
     return this.state?.progress?.scene === "town" && !!this.state.progress.riding;
   }
   async deerAction(kind) {
-    if (this.deerPending) return;
+    if (this.deerPending || this.busy) return;
     this.deerPending = true;
     this.keys.clear();
     try {
@@ -1226,17 +1226,39 @@ class App {
 
   async action(kind, data = {}) {
     if (!this.state) return;
+    if (this.deerPending) return;
+    if (this.actionPending) {
+      const scene = this.state.progress.scene;
+      await this.actionPending;
+      if (this.state.progress.scene === scene) return this.action(kind, data);
+      return;
+    }
     this.busy = true;
+    let finish;
+    this.actionPending = new Promise(resolve => { finish = resolve; });
     try {
+      const scene = this.state.progress.scene;
+      await this.moveTask;
+      if (scene !== this.state.progress.scene) return;
+      if (this.nav && ["interact","hold_card","save_slot","load_slot","drop","drop_item"].includes(kind)) {
+        const pos = this.position.map(v => +v.toFixed(2));
+        if (pos.some((v,i) => v !== this.state.progress.position[i])) await this.postMove(pos, !!this.sprinting);
+        if (scene !== this.state.progress.scene) return;
+      }
       const state = await this.api.request("action", {action:kind, revision:this.state.revision, ...data});
       if (kind === "load_slot" || kind === "restart") this.dayClock.sync(state.progress, true);
-      this.applyState(state);
+      this.applyState(state, kind === "load_slot" || kind === "restart");
     } catch (error) {
       if (error.status === 409) { try { this.state = await this.api.request("session"); this.applyState(this.state, true); } catch {} }
       else if (kind !== "move") this.flash(error.message);
       else { try { this.state = await this.api.request("session"); this.applyState(this.state, true); } catch {} }
+    } finally {
+      this.busy = false;
+      this.actionPending = null;
+      finish();
+      if (this.moveDirty && !this.transition && this.currentMap === this.state.world.scenes[this.state.progress.scene].map) this.sendMove(true);
+      this.moveDirty = false;
     }
-    this.busy = false;
   }
 
   // ---------- 移动与相机 ----------
@@ -1414,6 +1436,13 @@ class App {
     }
     this.stepLift = Math.max(0, (this.stepLift || 0) - dt * 3.2);
     this.avatar.position.set(this.position[0], this.foot + this.jumpY, -this.position[1]);
+    // Authoritative collision position is corrected immediately. Ease only the visual residual.
+    if (this.visualCorrection) {
+      const c = this.visualCorrection;
+      c.multiplyScalar(Math.exp(-dt * 18));
+      this.avatar.position.add(c);
+      if (c.lengthSq() < .000025) this.visualCorrection = null;
+    }
     if (this.character) {
       // The captured stride already includes the pelvis lift; do not lift the planted shoe twice.
       const lift = this.stepLift;
@@ -1457,58 +1486,106 @@ class App {
     this.wasMoving = moved;
   }
   sendMove(force=false) {
+    if (this.actionPending) { this.moveDirty = true; return; }
     const now = performance.now();
-    if (!force && now - (this.lastMoveSent || 0) < 160) return;
-    const pos = this.riding ? this.position.slice() : [+this.position[0].toFixed(2), +this.position[1].toFixed(2)];
+    const guarded = !!GUARDS[this.state.progress.scene];
+    const interval = guarded ? 165 : this.riding ? 220 : this.sprinting ? 270 : 325;
+    if (!force && now - (this.lastMoveSent || 0) < interval) return;
+    const pos = this.riding ? this.position.slice() : this.position.map(v => +v.toFixed(2));
     const sprint = !!this.sprinting;
-    if (!force && this.lastSentPos && Math.hypot(pos[0] - this.lastSentPos[0], pos[1] - this.lastSentPos[1]) < 0.05 && this.lastSentSprint === sprint) return;
+    const last = this.moveQueued?.pos || this.lastSentPos || this.state.progress.position;
+    if (Math.hypot(pos[0]-last[0],pos[1]-last[1]) < (force ? .001 : .05)) return;
     this.lastMoveSent = now;
     this.lastSentPos = pos;
-    this.lastSentSprint = sprint;
     if (this.moveFlight) this.moveQueued = {pos, sprint};
     else this.moveTask = this.postMove(pos, sprint);
   }
   async postMove(pos, sprint) {
     if (!this.state) return;
-    if (this.moveFlight) { this.moveQueued = {pos, sprint}; return; }
+    if (this.moveFlight) { if (pos) this.moveQueued = {pos, sprint}; return; }
     this.moveFlight = true;
     try {
-      const state = await this.api.request("action", {action:"move", revision:this.state.revision, position:pos, sprint});
-      this.acceptMove(state);
-    } catch (error) {
-      if (error.status === 409 || error.status === 400) {
-        try { await this.recoverMove(error.status === 400); } catch {}
+      const request = pos ? {action:"move", position:pos, sprint} : {action:"tick"};
+      const start = performance.now();
+      const packet = await this.api.request("action", {...request, delta:1, revision:this.state.revision});
+      if (packet.base === undefined) { this.acceptMove(packet); return; }
+      if (packet.base !== this.state.revision) { await this.recoverMove(); return; }
+      const now = performance.now();
+      this.serverEpoch = packet.clock - (start+now)/2000;
+      this.tickAt = now;
+      const old = this.state;
+      const progress = {...old.progress, ...packet.progress};
+      for (const key of packet.removed || []) delete progress[key];
+      const world = {...old.world, ...packet.world};
+      if (packet.deer) world.deer = {...world.deer, ...packet.deer};
+      const state = {...old, progress, world, revision:packet.revision, updated_at:packet.updated_at ?? old.updated_at};
+      if (old.progress.detected !== progress.detected) {
+        this.correctPosition(progress.position, true);
+        this.applyState(state);
+      } else {
+        this.acceptMove(state);
+        if (packet.world?.goal) this.syncHud(progress);
       }
+    } catch (error) {
+      this.moveQueued = this.lastSentPos = null;
+      try { await this.recoverMove(); } catch { this.lastSentPos = null; }
     } finally {
       this.moveFlight = false;
-    }
-    if (this.moveQueued) {
       const next = this.moveQueued;
       this.moveQueued = null;
-      return this.postMove(next.pos, next.sprint);
+      if (next) await this.postMove(next.pos, next.sprint);
     }
   }
   acceptMove(state) {
     const previous = this.state?.progress;
-    this.state = state;
     const next = state.progress;
-    if (previous && previous.scene !== next.scene) { this.applyState(state, true); return; }
-    if (previous && previous.phase !== next.phase && this.currentData) this.lightScene(state.world.scenes[next.scene]);
-    if (previous && previous.message !== next.message) this.syncDialogue(next, {progress:previous});
-  }
-  async recoverMove(rejected) {
-    const state = await this.api.request("session");
-    const serverPos = state.progress.position;
-    const dist = Math.hypot(serverPos[0] - this.position[0], serverPos[1] - this.position[1]);
-    if (rejected && dist > 0.35 && this.nav) {
-      this.position = serverPos.slice();
-      const height = this.nav.elevation(...this.position);
-      if (height !== null) this.foot = height;
-      this.route = [];
-      this.goal = null;
-      this.lastSentPos = null;
+    if (previous && (previous.scene !== next.scene || previous.ending !== next.ending || previous.phase !== next.phase)) {
+      this.applyState(state, true); return;
     }
     this.state = state;
+    if (previous && previous.message !== next.message) this.syncDialogue(next, {progress:previous});
+  }
+  correctPosition(pos, teleport=false) {
+    const dx = this.position[0]-pos[0], dy = this.position[1]-pos[1];
+    this.visualCorrection = !teleport && Math.hypot(dx,dy)<1.25 ? new THREE.Vector3(dx,0,-dy) : null;
+    this.position = pos.slice();
+    this.foot = this.nav?.elevation(...pos) ?? this.foot;
+    this.route = [];
+    this.goal = this.moveQueued = this.lastSentPos = null;
+  }
+  async recoverMove() {
+    const state = await this.api.request("session");
+    if (!state.progress) return;
+    this.moveQueued = null;
+    if (state.progress.scene !== this.state.progress.scene || state.progress.riding !== this.state.progress.riding) {
+      this.applyState(state, true);
+    } else {
+      this.correctPosition(state.progress.position);
+      this.applyState(state);
+    }
+  }
+  updatePatrol(dt) {
+    const p = this.state.progress, spec = GUARDS[p.scene];
+    if (!spec || !p.night_entered_at || !this.nav || this.transition) return;
+    const now = this.serverEpoch == null ? Date.now()/1000 : this.serverEpoch + performance.now()/1000;
+    const elapsed = now - p.night_entered_at;
+    if (elapsed < spec.delay) return;
+    const [[ax,ay],[bx,by]] = spec.sweep;
+    const phase = (elapsed % spec.period) / spec.period;
+    const t = 1 - Math.abs(phase*2-1);
+    const x = ax+(bx-ax)*t, y = ay+(by-ay)*t;
+    let angle = Math.atan2(by-ay,bx-ax) + (phase < .5 ? 0 : Math.PI);
+    if (p.noise && now-p.noise.at < 2) angle = Math.atan2(p.noise.position[1]-y,p.noise.position[0]-x);
+    const guard = this.state.world.guard = {x,y,angle,name:spec.name,radius:spec.radius};
+    if (!this.figures.has("guard")) this.syncFigures(this.state);
+    const figure = this.figures.get("guard");
+    if (!figure) return;
+    const g = figure.group, blend = 1-Math.exp(-dt*30);
+    g.position.x += (x-g.position.x)*blend;
+    g.position.z += (-y-g.position.z)*blend;
+    figure.ground = g.position.y = this.nav.elevation(x,y) ?? 0;
+    g.rotation.y = angle + Math.PI/2;
+    this.updateGuardCone(guard,[g.position.x,g.position.y,g.position.z]);
   }
   canSwitchView() {
     return !!this.nav && (this.currentMap !== "town" || this.riding) && !this.cinema;
@@ -2426,6 +2503,7 @@ class App {
       $("hold-progress").firstElementChild.style.width = Math.min(100, held / 2 * 100) + "%";
     }
     this.updateMovement(dt);
+    this.updatePatrol(dt);
     this.deer?.update(this, dt);
     this.updateCamera(dt);
     this.updateCast(dt);
@@ -2449,9 +2527,13 @@ class App {
       }
     }
     this.renderer.render(this.scene, this.camera);
-    if (!this.stairPending && !this.busy && this.state?.progress?.phase === "night" && (this.tickAt === undefined || time - this.tickAt > 1200)) {
+    const p = this.state.progress;
+    const patrol = GUARDS[p.scene] && !p.hiding;
+    const finale = p.cutscene_at && !p.ending && Date.now()/1000 - p.cutscene_at >= 40;
+    if ((patrol || finale) && !this.stairPending && !this.deerPending && !this.busy && !this.moveFlight &&
+        !this.transition && (this.tickAt === undefined || time - this.tickAt > 1200)) {
       this.tickAt = time;
-      this.action("tick", {});
+      this.moveTask = this.postMove(null, false);
     }
   }
   // 帧时间超标就降一档渲染分辨率，连续富余再慢慢升回来；升降都留冷却，避免来回抖。

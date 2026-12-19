@@ -1,5 +1,6 @@
 """苹果镇本地服务：Python 3.12+，无第三方依赖。"""
 import argparse
+from functools import lru_cache
 import base64
 import ctypes
 from contextlib import contextmanager
@@ -336,17 +337,89 @@ def new_progress():
     return game.new_game()
 
 
+@lru_cache(maxsize=64)
+def static_bytes(path, mtime, packed):
+    raw = path.read_bytes()
+    return gzip.compress(raw, compresslevel=5, mtime=0) if packed else raw
+
+
+@lru_cache(maxsize=1)
+def asset_versions():
+    files = [*ROOT.glob("web/world/*.glb.gz"), *ROOT.glob("web/world/*.json"),
+             *ROOT.glob("audio/*.mp3"), *ROOT.glob("web/game/login-night.mp4")]
+    result = {}
+    for file in files:
+        key = "/" + file.relative_to(ROOT).as_posix().removeprefix("web/").removesuffix(".gz")
+        with file.open("rb") as stream:
+            result[key] = hashlib.file_digest(stream, "sha256").hexdigest()[:16]
+    return result
+
+
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+    timeout = 20
+
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+    def asset_cache(self):
+        url = urlsplit(self.path)
+        version = asset_versions().get(unquote(url.path))
+        immutable = version and url.query == "v=" + version
+        self.send_header("Cache-Control", "public, max-age=31536000, immutable" if immutable
+                         else "public, max-age=0, s-maxage=120, must-revalidate")
+
+    def accepts_gzip(self):
+        return any(re.fullmatch(r"gzip(?:\s*;\s*q=(?:1(?:\.0*)?|0?\.\d*[1-9]\d*))?", v.strip())
+                   for v in self.headers.get("Accept-Encoding", "").lower().split(","))
+
+    def send_static(self, target, content_type, asset=False):
+        packed = not content_type.startswith("image/") and self.accepts_gzip()
+        if content_type == "text/html":
+            raw = target.read_bytes().replace(b"__ASSET_MAP__", json.dumps(asset_versions(), ensure_ascii=False).encode())
+            data = gzip.compress(raw, compresslevel=4) if packed else raw
+        else:
+            data = static_bytes(target, target.stat().st_mtime_ns, packed)
+        self.send_response(200)
+        self.send_header("Content-Type", content_type if content_type.startswith("image/") else content_type + "; charset=utf-8")
+        if asset:
+            self.asset_cache()
+        elif content_type == "text/html":
+            self.send_header("Cache-Control", "no-store")
+        else:
+            self.send_header("Cache-Control", "public, max-age=0, s-maxage=120, must-revalidate")
+        self.send_header("Vary", "Accept-Encoding")
+        if packed:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' blob:; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.end_headers()
+        self.wfile.write(data)
+
     def log_message(self, format, *args):
         # 不输出请求正文、账号或密钥。
         pass
 
     def send_json(self, data, status=200, cookie=None):
-        encoded = json.dumps(data, ensure_ascii=False).encode()
+        encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+        if status >= 400:
+            self.close_connection = True
+        packed = len(encoded) >= 900 and self.accepts_gzip()
+        if packed:
+            encoded = gzip.compress(encoded, compresslevel=2)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if packed:
+            self.send_header("Content-Encoding", "gzip")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         if cookie:
             self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Length", str(len(encoded)))
@@ -428,38 +501,70 @@ class Handler(BaseHTTPRequestHandler):
         target = (folder / name).resolve()
         if target.suffix.lower() != ".mp3" or target.parent != folder or not target.is_file():
             raise GameError("音频不存在。", 404)
-        data = target.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", "audio/mpeg")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
-        self.end_headers()
-        self.wfile.write(data)
+        self.stream_media(target, "audio/mpeg")
 
     def send_world(self, model, suffix):
         directory = ROOT / "web" / "world"
         target = directory / (f"{model}.glb.gz" if suffix == "glb" else f"{model}.json")
         if not target.is_file():
             raise GameError("场景文件尚未导出。", 404)
-        compressed = suffix == "glb"
-        encodings = [item.strip() for item in self.headers.get("Accept-Encoding", "").split(",")]
-        serve_packed = compressed and "gzip" in encodings
+        if suffix == "json":
+            return self.send_static(target, "application/json", asset=True)
+        packed = self.accepts_gzip()
         self.send_response(200)
-        self.send_header("Content-Type", "model/gltf-binary" if compressed else "application/json; charset=utf-8")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Cache-Control", "no-cache")
-        if compressed:
-            self.send_header("Vary", "Accept-Encoding")
-        if serve_packed:
+        self.send_header("Content-Type", "model/gltf-binary")
+        self.send_header("Vary", "Accept-Encoding")
+        self.asset_cache()
+        if packed:
             self.send_header("Content-Encoding", "gzip")
-        if serve_packed or not compressed:
             self.send_header("Content-Length", str(target.stat().st_size))
+        else:
+            # Our exported GLBs are single gzip members below 4 GiB.
+            with target.open("rb") as file:
+                file.seek(-4, 2)
+                self.send_header("Content-Length", str(int.from_bytes(file.read(), "little")))
         self.end_headers()
-        stream = gzip.open(target, "rb") if compressed and not serve_packed else target.open("rb")
-        with stream:
-            shutil.copyfileobj(stream, self.wfile)
+        with (target.open("rb") if packed else gzip.open(target, "rb")) as stream:
+            shutil.copyfileobj(stream, self.wfile, 256 * 1024)
+
+    def stream_media(self, target, mime):
+        size = target.stat().st_size
+        start, end = 0, size - 1
+        span = self.headers.get("Range")
+        if span:
+            match = re.fullmatch(r"bytes=(\d{0,18})-(\d{0,18})", span)
+            if match and any(match.groups()):
+                a, b = match.groups()
+                start = int(a) if a else max(0, size - int(b))
+                end = min(int(b), end) if a and b else end
+            else:
+                start = size
+            if start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        self.send_response(206 if span else 200)
+        self.send_header("Content-Type", mime)
+        self.asset_cache()
+        self.send_header("Accept-Ranges", "bytes")
+        if span:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        remaining = end - start + 1
+        self.send_header("Content-Length", str(remaining))
+        self.end_headers()
+        with target.open("rb") as stream:
+            stream.seek(start)
+            while remaining:
+                chunk = stream.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+                remaining -= len(chunk)
 
     def do_GET(self):
         try:
@@ -469,42 +574,7 @@ class Handler(BaseHTTPRequestHandler):
                 target = ROOT / "web/game/login-night.mp4"
                 if not target.is_file():
                     raise GameError("影片不存在。", 404)
-                size = target.stat().st_size
-                start, end = 0, size - 1
-                span = self.headers.get("Range")
-                if span:
-                    match = re.fullmatch(r"bytes=(\d{0,18})-(\d{0,18})", span)
-                    if match and any(match.groups()):
-                        a, b = match.groups()
-                        start = int(a) if a else max(0, size - int(b))
-                        end = min(int(b), end) if a and b else end
-                    else:
-                        start = size
-                    if start > end:
-                        self.send_response(416)
-                        self.send_header("Content-Range", f"bytes */{size}")
-                        self.send_header("Content-Length", "0")
-                        self.end_headers()
-                        return
-                self.send_response(206 if span else 200)
-                self.send_header("Content-Type", "video/mp4")
-                self.send_header("Accept-Ranges", "bytes")
-                if span:
-                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-                remaining = end - start + 1
-                self.send_header("Content-Length", str(remaining))
-                self.end_headers()
-                with target.open("rb") as stream:
-                    stream.seek(start)
-                    while remaining:
-                        chunk = stream.read(min(remaining, 65536))
-                        if not chunk:
-                            break
-                        try:
-                            self.wfile.write(chunk)
-                        except (BrokenPipeError, ConnectionResetError):
-                            break
-                        remaining -= len(chunk)
+                self.stream_media(target, "video/mp4")
                 return
             if path.startswith("/audio/"):
                 self.send_audio(path)
@@ -538,14 +608,9 @@ class Handler(BaseHTTPRequestHandler):
             if path not in files:
                 raise GameError("页面不存在。", 404)
             name, content_type = files[path]
-            data = (ROOT / "web" / name).read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", content_type if content_type.startswith("image/") else content_type + "; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' blob:; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-            self.end_headers()
-            self.wfile.write(data)
+            self.send_static(ROOT / "web" / name, content_type)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
         except GameError as exc:
             self.send_json({"error": exc.message}, exc.status)
 
@@ -648,7 +713,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(state, cookie=self.session_cookie(token))
 
     def action(self, conn, uid, data):
-        state = self.state(conn, uid)
+        delta = data.get("delta") == 1 and data.get("action") in ("move", "tick")
+        if delta:
+            row = conn.execute("SELECT progress,revision,updated_at,mode FROM saves JOIN settings USING(user_id) WHERE user_id=?", (uid,)).fetchone()
+            state = dict(progress=json.loads(row["progress"]), revision=row["revision"],
+                         settings={"mode": row["mode"]})
+            original = state["progress"].copy()
+        else:
+            state = self.state(conn, uid)
         if state["settings"]["mode"] == "pending":
             raise GameError("请先选择游戏模式。")
         if data.get("revision") != state["revision"]:
@@ -679,7 +751,7 @@ class Handler(BaseHTTPRequestHandler):
                     game.say(progress, "已读入挂画里的故事。")
             else:
                 ai = None
-                if state["settings"]["mode"] == "local":
+                if not delta and state["settings"]["mode"] == "local":
                     settings = conn.execute("SELECT * FROM settings WHERE user_id=?", (uid,)).fetchone()
                     def ai(prompt, history, text):
                         secret = protect_key(settings["encrypted_key"], True) if settings["encrypted_key"] else ""
@@ -690,13 +762,40 @@ class Handler(BaseHTTPRequestHandler):
                 game.act(progress, data, ai)
         except game.RuleError as exc:
             raise GameError(str(exc))
+        if delta and progress == original:
+            self.send_json(dict(base=state["revision"], revision=state["revision"], clock=time.time()))
+            return
         # 条件更新防止多个窗口/慢速 API 请求覆盖较新存档。
+        stamp = int(time.time())
         cursor = conn.execute("UPDATE saves SET progress=?,revision=revision+1,updated_at=? WHERE user_id=? AND revision=?",
-                              (json.dumps(progress, ensure_ascii=False), int(time.time()), uid, state["revision"]))
+                              (json.dumps(progress, ensure_ascii=False), stamp, uid, state["revision"]))
         if cursor.rowcount != 1:
             raise GameError("存档已更新，请刷新后重试。", 409)
         conn.commit()
-        self.send_json(self.state(conn, uid))
+        if delta and all(original.get(k) == progress.get(k) for k in ("scene", "phase", "ending", "riding")):
+            # Only move/tick may take this path. Actions that alter inventory or
+            # world layout still get an authoritative snapshot.
+            event = dict(base=state["revision"], revision=state["revision"] + 1, clock=time.time())
+            if stamp != row["updated_at"]:
+                event["updated_at"] = stamp
+            event["progress"] = {k: v for k, v in progress.items() if k not in original or v != original[k]}
+            removed = original.keys() - progress.keys()
+            if removed:
+                event["removed"] = sorted(removed)
+            world = {}
+            for key, lookup in (("blocked", game.blocked), ("goal", game.goal)):
+                value = lookup(progress)
+                if value != lookup(original):
+                    world[key] = value
+            if progress["scene"] == "town" and any(k in event["progress"] or k in removed
+                                                    for k in ("deer_stop", "deer_start")):
+                deer = game.deer_state(progress, event["clock"])
+                event["deer"] = {k: deer[k] for k in ("position", "elapsed", "stopped")}
+            if world:
+                event["world"] = world
+            self.send_json(event)
+        else:
+            self.send_json(self.state(conn, uid))
 
 
 def main():
@@ -708,6 +807,7 @@ def main():
         os.environ["APPLE_TOWN_PUBLIC"] = "1"
     initialize()
     bind = "0.0.0.0" if public_mode() else "127.0.0.1"
+    ThreadingHTTPServer.request_queue_size = 128
     server = ThreadingHTTPServer((bind, args.port), Handler)
     server.login_attempts = {}
     shown = "0.0.0.0" if bind == "0.0.0.0" else "127.0.0.1"

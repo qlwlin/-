@@ -535,6 +535,47 @@ class AccountFlow(unittest.TestCase):
         except HTTPError as error:
             return error.code, json.loads(error.read())
 
+    def test_move_patch_and_idle_tick(self):
+        client = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self.request(client, "register", dict(username="LocalDelta", password="winter12345"))
+        _, state = self.request(client, "mode", dict(mode="offline"))
+        _, state = self.request(client, "action", dict(action="alias", revision=state["revision"], text="试跑"))
+        rev = state["revision"]
+        x, y = state["progress"]["position"]
+        data = dict(action="move", delta=1, position=[x+.12, y], revision=rev)
+        code, packet = self.request(client, "action", data)
+        self.assertEqual(code, 200, packet)
+        self.assertEqual(packet["base"], rev)
+        self.assertEqual(packet["revision"], rev+1)
+        self.assertTrue({"slots","settings","username"}.isdisjoint(packet))
+        state["progress"].update(packet["progress"])
+        for key in packet.get("removed", []):
+            state["progress"].pop(key)
+        _, full = self.request(client, "session")
+        self.assertEqual(full["progress"], state["progress"])
+        self.assertEqual(self.request(client, "action", data)[0], 409)
+        _, idle = self.request(client, "action", dict(action="tick", delta=1, revision=rev+1))
+        self.assertEqual(idle["revision"], rev+1)
+        self.assertNotIn("progress", idle)
+        self.assertLess(len(json.dumps(packet)), len(json.dumps(full)) / 5)
+        sizes = len(json.dumps(full,ensure_ascii=False).encode()), len(json.dumps(packet,ensure_ascii=False,separators=(",",":")).encode())
+        print("Full and delta bytes", sizes)
+
+    def test_static_and_private_cache(self):
+        import gzip
+        client = build_opener()
+        version = server.asset_versions()["/world/town.json"]
+        url = self.base + "/world/town.json?v=" + version
+        with client.open(Request(url, headers={"Accept-Encoding":"gzip"})) as resp:
+            self.assertIn("immutable", resp.headers["Cache-Control"])
+            self.assertEqual(gzip.decompress(resp.read()), (server.ROOT/"web/world/town.json").read_bytes())
+        with client.open(self.base + "/api/session") as resp:
+            self.assertEqual(resp.headers["Cache-Control"], "no-store")
+        with client.open(self.base + "/world/reindeer.glb") as resp:
+            self.assertEqual(resp.read()[:4], b"glTF")
+        with client.open(Request(self.base + "/world/reindeer.glb", headers={"Accept-Encoding":"gzip"})) as resp:
+            self.assertEqual(gzip.decompress(resp.read())[:4], b"glTF")
+
     def test_login_film_byte_ranges(self):
         film = server.ROOT / "web/game/login-night.mp4"
         size = film.stat().st_size
